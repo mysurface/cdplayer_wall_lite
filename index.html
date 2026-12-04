@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>LOFI SESSIONS</title>
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #5c3d28 url("images/wall/wood.jpg") left center / cover no-repeat;
+    }
+
+    #wall {
+      position: fixed;
+      inset: 0;
+    }
+
+    #fit {
+      position: absolute;
+      z-index: 2;
+      left: 1.6vw;
+      top: 1.8vh;
+      width: calc(0.8636 * min(44vh, 32vw, 640px));
+      height: calc(0.8949 * min(44vh, 32vw, 640px));
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+      filter: drop-shadow(0 22px 28px rgba(36, 18, 8, 0.42));
+    }
+
+    #fit.dragging,
+    #fit.dragging #plate,
+    #monitor.dragging,
+    #monitor.dragging #monitor-plate,
+    #clock.dragging,
+    #clock.dragging #clock-body { cursor: grabbing; }
+
+    #plate, #view {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    #plate { cursor: grab; }
+
+    #view { pointer-events: none; }
+
+    .hot {
+      position: absolute;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      border-radius: 50%;
+      cursor: pointer;
+    }
+
+    .hot:active {
+      background: radial-gradient(circle, rgba(40, 36, 28, 0.16), transparent 68%);
+    }
+
+    .hot:focus { outline: none; }
+
+    .hot:focus-visible {
+      outline: 2px solid rgba(62, 70, 54, 0.55);
+      outline-offset: 2px;
+    }
+
+    .slide { border-radius: 10px; cursor: ns-resize; }
+    .slide:active { background: transparent; }
+
+    #monitor {
+      position: absolute;
+      z-index: 1;
+      height: calc(0.8949 * min(44vh, 32vw, 640px));
+      width: calc(1.5907 * min(44vh, 32vw, 640px));
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+    }
+
+    #monitor-plate {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+      filter: drop-shadow(0 22px 28px rgba(36, 18, 8, 0.42));
+    }
+
+    #screen {
+      position: absolute;
+      left: 6.09%;
+      top: 9.67%;
+      width: 87.81%;
+      height: 73.69%;
+      background: #000;
+      border-radius: 2.4%;
+      overflow: hidden;
+    }
+
+    #screen-cover {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: center / cover no-repeat;
+      display: none;
+      pointer-events: none;
+    }
+
+    #screen.show-cover #screen-cover { display: block; }
+    #screen.show-video { cursor: auto; }
+
+    #hit-power {
+      left: 47.06%;
+      top: 85.98%;
+      width: 5.66%;
+      height: 10.06%;
+    }
+
+    /* Body is 2160x608. Width matches the player, 1216/1080 of the old size. */
+    #clock {
+      position: absolute;
+      z-index: 1;
+      width: calc(0.8636 * min(44vh, 32vw, 640px));
+      height: calc(0.2433 * min(44vh, 32vw, 640px));
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+    }
+
+    #clock-shadow {
+      position: absolute;
+      left: -9.259%;
+      top: -48.684%;
+      width: 118.519%;
+      height: 185.526%;
+      background: url("/images/flipclock/shadow.png") center / 100% 100% no-repeat;
+      pointer-events: none;
+    }
+
+    #clock-body {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: url("/images/flipclock/body.png") center / 100% 100% no-repeat;
+      cursor: grab;
+    }
+
+    #clock-cards {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .flap-win {
+      position: absolute;
+      perspective: 520px;
+    }
+
+    .flap-win .half,
+    .fold-down,
+    .fold-up {
+      position: absolute;
+      left: 0;
+      width: 100%;
+      height: 50%;
+      background-repeat: no-repeat;
+    }
+
+    .flap-win .upper { top: 0; }
+    .flap-win .lower { top: 50%; }
+
+    /* Two leaves, one face each. A double-sided card showed both digits at once. */
+    .fold-down,
+    .fold-up {
+      visibility: hidden;
+      z-index: 2;
+      backface-visibility: hidden;
+    }
+
+    .fold-down {
+      top: 0;
+      transform-origin: center bottom;
+    }
+
+    .fold-up {
+      top: 50%;
+      transform-origin: center top;
+    }
+
+    .flap-win.play .fold-down {
+      visibility: visible;
+      animation: fold-down 0.24s linear forwards;
+    }
+
+    .flap-win.play .fold-up {
+      visibility: visible;
+      animation: fold-up 0.24s linear 0.24s both;
+    }
+
+    @keyframes fold-down {
+      from { transform: rotateX(0deg); }
+      to { transform: rotateX(-90deg); }
+    }
+
+    @keyframes fold-up {
+      from { transform: rotateX(90deg); }
+      to { transform: rotateX(0deg); }
+    }
+
+    .flap-win::after {
+      content: "";
+      position: absolute;
+      left: 4%;
+      right: 4%;
+      top: 50%;
+      height: 1px;
+      background: rgba(40, 36, 28, 0.45);
+      z-index: 3;
+    }
+
+    #clock-colon {
+      position: absolute;
+      left: 22.917%;
+      top: 37.336%;
+      width: 1.25%;
+      height: 15.461%;
+      background: url("/images/flipclock/colon.png") center / 100% 100% no-repeat;
+      pointer-events: none;
+    }
+
+    #clock-dim {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: url("/images/flipclock/dim_mask.png") center / 100% 100% no-repeat;
+      opacity: 0.13;
+      pointer-events: none;
+    }
+
+    #clock-led {
+      position: absolute;
+      left: 89.306%;
+      top: 6.908%;
+      width: 8.889%;
+      height: 31.579%;
+      background: url("/images/flipclock/led_on.png") center / 100% 100% no-repeat;
+      opacity: 0.8;
+      pointer-events: none;
+    }
+
+    #clock-knob {
+      position: absolute;
+      left: 92.269%;
+      top: 45.099%;
+      width: 3.102%;
+      height: 10.033%;
+      background: url("/images/flipclock/slider_knob.png") center / 100% 100% no-repeat;
+      pointer-events: none;
+    }
+
+    #hit-light {
+      left: 91.806%;
+      top: 35.855%;
+      width: 4.028%;
+      height: 48.355%;
+    }
+
+    #deck { display: none; }
+
+    #dock {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 4;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 0.7rem;
+      height: 2rem;
+      padding: 0 0.85rem;
+      box-sizing: border-box;
+      background: rgba(18, 12, 8, 0.55);
+      border-top: 1px solid rgba(255, 244, 230, 0.16);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #f4efe8;
+    }
+
+    #dock::before {
+      content: ">";
+      flex: none;
+      color: rgba(244, 239, 232, 0.7);
+      font: 400 0.9rem/1 Consolas, "Cascadia Mono", monospace;
+    }
+
+    #link {
+      flex: 1;
+      min-width: 0;
+      width: auto;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: #f4efe8;
+      font: 400 0.9rem/1 Consolas, "Cascadia Mono", "Microsoft JhengHei", monospace;
+      text-align: left;
+    }
+
+    #link::placeholder { color: rgba(244, 239, 232, 0.45); }
+    #link:focus { outline: none; }
+
+    #dock button {
+      flex: none;
+      margin: 0;
+      padding: 0 0.45rem;
+      border: 1px solid rgba(255, 244, 230, 0.28);
+      border-radius: 2px;
+      background: transparent;
+      color: #f4efe8;
+      font: 400 0.72rem/1.5 Consolas, "Cascadia Mono", monospace;
+      cursor: pointer;
+    }
+
+    #dock button:focus-visible {
+      outline: 1px solid rgba(244, 239, 232, 0.7);
+      outline-offset: 1px;
+    }
+
+    #link-note {
+      flex: none;
+      max-width: 42%;
+      margin: 0;
+      color: rgba(244, 239, 232, 0.72);
+      font: 400 0.8rem/1 Consolas, "Cascadia Mono", "Microsoft JhengHei", monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #link-note:empty { display: none; }
+
+    #yt {
+      position: absolute;
+      left: -4000px;
+      top: 0;
+      width: 320px;
+      height: 180px;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    #screen.show-video #yt {
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: auto;
+    }
+
+    #yt iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    :root {
+      --disc: 236px;
+      --case-h: 246px;
+      --case-w: 280px;
+      --spine-w: 20px;
+    }
+
+    #rack {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 2rem;
+      z-index: 3;
+      display: flex;
+      align-items: flex-end;
+      gap: 0.7rem;
+      height: calc(var(--case-h) + 16px);
+      padding: 0 0.8rem;
+      box-sizing: border-box;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    #rack-tools {
+      position: absolute;
+      left: 0.8rem;
+      bottom: calc(var(--case-h) + 14px);
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.18rem 0.35rem;
+      border-radius: 2px;
+      background: linear-gradient(90deg, #e7d7bc, #f6efe2 40%, #f3ead9);
+      box-shadow: 0 8px 14px rgba(36, 18, 8, 0.28);
+      pointer-events: auto;
+    }
+
+    #rack-add {
+      flex: none;
+      margin: 0;
+      padding: 0.12rem 0.45rem;
+      border: 1px solid #6b4328;
+      border-radius: 2px;
+      background: transparent;
+      color: #3a2918;
+      font: 600 0.68rem/1.4 Georgia, "Times New Roman", serif;
+      letter-spacing: 0.14em;
+      cursor: pointer;
+    }
+
+    #rack-add:focus-visible,
+    #rack-label:focus-visible {
+      outline: 1px solid #6b4328;
+      outline-offset: 1px;
+    }
+
+    #rack-label {
+      width: 9.5rem;
+      margin: 0;
+      padding: 0.05rem 0.2rem;
+      border: 0;
+      border-bottom: 1px solid rgba(58, 41, 24, 0.4);
+      background: transparent;
+      color: #3a2918;
+      font: 600 0.82rem/1.3 Georgia, "Times New Roman", serif;
+      user-select: text;
+    }
+
+    #rack-plank {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 28px;
+      pointer-events: none;
+      background: linear-gradient(to bottom, #f0ddc2 0, #c4a27a 2px, #8a5a38 7px, #5c3b24 100%);
+      box-shadow: 0 8px 16px rgba(36, 18, 8, 0.28);
+    }
+
+    #rack-card {
+      pointer-events: auto;
+      position: relative;
+      z-index: 1;
+      flex: none;
+      width: 74px;
+      height: var(--case-h);
+      margin-bottom: 6px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 0.35rem;
+      padding: 0.4rem;
+      border: 0;
+      border-radius: 3px;
+      background: linear-gradient(90deg, #e7d7bc, #f6efe2 28%, #f3ead9);
+      color: #3a2918;
+      box-shadow: 0 10px 16px rgba(36, 18, 8, 0.28);
+      cursor: pointer;
+      overflow: hidden;
+      font: 600 0.82rem/1.15 Georgia, "Times New Roman", serif;
+    }
+
+    #rack-card:focus-visible {
+      outline: 2px solid rgba(244, 236, 217, 0.8);
+      outline-offset: 2px;
+    }
+
+    #rack-name {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: max-content;
+      max-width: calc(var(--case-h) - 16px);
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      text-align: center;
+      transform: translate(-50%, -50%) rotate(-90deg);
+    }
+
+    #rack-vol:empty { display: none; }
+
+    #rack-vol {
+      font: 400 0.68rem/1 Georgia, "Times New Roman", serif;
+      letter-spacing: 0.08em;
+    }
+
+    #rack-window {
+      pointer-events: none;
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      min-width: 0;
+      height: calc(var(--case-h) + 14px);
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+
+    #rack-window::-webkit-scrollbar { display: none; }
+
+    #rack-groove {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      width: max-content;
+      height: 100%;
+      padding: 0 6px 6px;
+      box-sizing: border-box;
+    }
+
+    .slot {
+      position: relative;
+      pointer-events: auto;
+      flex: none;
+      width: var(--spine-w);
+      height: var(--case-h);
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .slot.in { transform: translateY(-8px); }
+
+    .slot .take {
+      display: none;
+      position: absolute;
+      left: 50%;
+      bottom: 3px;
+      z-index: 2;
+      width: 16px;
+      height: 16px;
+      transform: translateX(-50%);
+      border-radius: 2px;
+      background: #3a2918;
+      color: #f6efe2;
+      font: 700 0.72rem/16px Georgia, "Times New Roman", serif;
+      text-align: center;
+      cursor: pointer;
+    }
+
+    .slot.arm .take { display: block; }
+
+    #rack-vol:empty { display: none; }
+
+    #rack-ask {
+      position: fixed;
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.45rem;
+      width: max-content;
+      max-width: 220px;
+      padding: 0.5rem 0.7rem 0.6rem;
+      background:
+        linear-gradient(180deg, rgba(255, 252, 245, 0.55), rgba(255, 252, 245, 0) 46%),
+        linear-gradient(100deg, #e4d2b4 0%, #f7f1e4 18%, #f4ead8 100%);
+      color: #2c1c10;
+      box-shadow:
+        0 0 0 1px #6b4328,
+        inset 0 0 0 1px rgba(255, 248, 236, 0.85),
+        0 16px 24px rgba(36, 18, 8, 0.3);
+      font: 600 0.8rem/1.3 Georgia, "Times New Roman", serif;
+      text-align: center;
+      pointer-events: auto;
+      transform: translate(-50%, -100%);
+    }
+
+    #rack-ask[hidden] { display: none; }
+
+    #rack-ask p { margin: 0; }
+
+    #rack-ask .ask-row { display: flex; gap: 0.4rem; }
+
+    #rack-ask button {
+      border: 0;
+      padding: 0.28rem 0.75rem;
+      background: #3a2918;
+      color: #f6efe2;
+      font: 600 0.75rem/1 Georgia, "Times New Roman", serif;
+      cursor: pointer;
+    }
+
+    #rack-ask-no {
+      background: transparent;
+      color: #3a2918;
+      box-shadow: inset 0 0 0 1px #6b4328;
+    }
+
+    .spine {
+      --art: none;
+      position: absolute;
+      inset: 0;
+      background-color: #c8c6c0;
+      background-image: var(--art);
+      background-size: var(--disc) var(--disc);
+      background-position: center;
+      background-repeat: no-repeat;
+      box-shadow:
+        inset 1px 0 0 rgba(255, 255, 255, 0.72),
+        inset -1px 0 0 rgba(24, 16, 10, 0.45),
+        inset 0 4px 0 rgba(255, 255, 255, 0.28),
+        inset 0 -4px 0 rgba(40, 28, 16, 0.35);
+    }
+
+    .slot.on .spine {
+      box-shadow:
+        inset 1px 0 0 rgba(255, 255, 255, 0.9),
+        inset -1px 0 0 rgba(24, 16, 10, 0.45),
+        inset 0 0 0 1px rgba(244, 236, 217, 0.8);
+    }
+
+    #rack-title {
+      --tick: 0px;
+      position: fixed;
+      z-index: 4;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.18rem;
+      max-width: 300px;
+      padding: 0.4rem 0.95rem 0.48rem;
+      border-radius: 1px;
+      background:
+        linear-gradient(180deg, rgba(255, 252, 245, 0.55), rgba(255, 252, 245, 0) 46%),
+        linear-gradient(100deg, #e4d2b4 0%, #f7f1e4 18%, #f4ead8 100%);
+      color: #2c1c10;
+      box-shadow:
+        0 0 0 1px #6b4328,
+        inset 0 0 0 1px rgba(255, 248, 236, 0.85),
+        0 16px 24px rgba(36, 18, 8, 0.3);
+      text-align: center;
+      pointer-events: none;
+      transform: translate(-50%, calc(-100% - 8px));
+      animation: rack-title-in 0.18s ease;
+    }
+
+    @keyframes rack-title-in {
+      from { opacity: 0; transform: translate(-50%, calc(-100% - 2px)); }
+      to { opacity: 1; transform: translate(-50%, calc(-100% - 8px)); }
+    }
+
+    #rack-title-who {
+      font: 500 0.6rem/1 Georgia, "Times New Roman", serif;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: #8a5a38;
+    }
+
+    #rack-title-who:empty { display: none; }
+
+    #rack-title-rule {
+      position: relative;
+      width: 2.1rem;
+      height: 1px;
+      background: rgba(138, 90, 56, 0.55);
+    }
+
+    #rack-title-rule::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 4px;
+      height: 4px;
+      background: #8a5a38;
+      transform: translate(-50%, -50%) rotate(45deg);
+    }
+
+    #rack-title-who:empty + #rack-title-rule { display: none; }
+
+    #rack-title-name {
+      font: italic 600 0.96rem/1.2 Georgia, "Times New Roman", serif;
+    }
+
+    #rack-title::after {
+      content: "";
+      position: absolute;
+      left: calc(50% + var(--tick));
+      bottom: -5px;
+      width: 8px;
+      height: 8px;
+      background: #f4ead8;
+      border-right: 1px solid #6b4328;
+      border-bottom: 1px solid #6b4328;
+      transform: translateX(-50%) rotate(45deg);
+    }
+
+    #rack-title[hidden] { display: none; }
+
+    /* Open jewel case sits in front of the row. The scrolling row would clip it. */
+    #rack-open {
+      --art: none;
+      position: fixed;
+      z-index: 2;
+      width: calc(var(--case-w) * 2);
+      height: var(--case-h);
+      pointer-events: auto;
+      perspective: 1200px;
+    }
+
+    #rack-open[hidden] { display: none; }
+
+    .jewel {
+      display: flex;
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+    }
+
+    .lid, .tray {
+      position: relative;
+      width: var(--case-w);
+      height: var(--case-h);
+      box-sizing: border-box;
+    }
+
+    .lid {
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+      background: transparent;
+      transform-origin: right center;
+      transform-style: preserve-3d;
+      transform: translateZ(1px) rotateY(0deg);
+      transition: transform 0.38s ease;
+    }
+
+    /* 180deg lays the cover over the disc. The swing to 0 passes toward you, then down to the left. */
+    #rack-open.shut .lid { transform: translateZ(16px) rotateY(180deg); }
+
+    .face {
+      position: absolute;
+      inset: 0;
+      backface-visibility: hidden;
+      background:
+        var(--art) center / var(--disc) var(--disc) no-repeat,
+        linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(214, 220, 226, 0.2) 42%, rgba(70, 78, 86, 0.14));
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+        inset 0 0 0 8px rgba(186, 194, 202, 0.28),
+        0 16px 24px rgba(36, 18, 8, 0.28);
+    }
+
+    .face.back { transform: rotateY(180deg); }
+
+    .tray {
+      background: linear-gradient(180deg, #2c2c2a, #121210 46%, #1c1c1a);
+      box-shadow: inset 10px 0 14px rgba(0, 0, 0, 0.35);
+    }
+
+    /* The seat stays when the disc is taken: the same rim and center rings. */
+    .tray::before,
+    .tray::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      z-index: 0;
+      width: var(--disc);
+      height: var(--disc);
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      pointer-events: none;
+    }
+
+    .tray::before {
+      background: radial-gradient(circle at center,
+        #111 0 calc(var(--disc) * 0.0425),
+        rgba(255, 255, 255, 0.92) calc(var(--disc) * 0.0425) calc(var(--disc) * 0.051),
+        transparent calc(var(--disc) * 0.051) calc(var(--disc) * 0.066),
+        rgba(255, 255, 255, 0.88) calc(var(--disc) * 0.066) calc(var(--disc) * 0.076),
+        transparent calc(var(--disc) * 0.076));
+    }
+
+    .tray::after {
+      background: radial-gradient(circle closest-side at center,
+        transparent 86%,
+        rgba(255, 255, 255, 0.22) 86% 89%,
+        transparent 89% 91%,
+        rgba(255, 255, 255, 0.72) 91% 92.4%,
+        #ff9ec8 92.4% 93.6%,
+        #8fd4ff 93.6% 94.8%,
+        #f4f1ea 94.8% 96%,
+        #b6f0a4 96% 97.2%,
+        #ffe08a 97.2% 98.4%,
+        #d2b0ff 98.4% 99.4%,
+        transparent 99.4%);
+    }
+
+    .disc {
+      position: absolute;
+      z-index: 1;
+      left: 50%;
+      top: 50%;
+      width: var(--disc);
+      height: var(--disc);
+      transform: translate(-50%, -50%);
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      cursor: pointer;
+      background: #d4d0c8 var(--art) center / cover no-repeat;
+      transition: opacity 0.22s ease;
+    }
+
+    /* The disc has been taken out and is on the player. */
+    #rack-open.taken .disc {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .disc::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: conic-gradient(#ff9ec8, #8fd4ff, #f4f1ea, #b6f0a4, #ffe08a, #d2b0ff, #ff9ec8);
+      -webkit-mask: radial-gradient(circle, transparent 92.5%, #000 94%, #000 99%, transparent 100%);
+      mask: radial-gradient(circle, transparent 92.5%, #000 94%, #000 99%, transparent 100%);
+      opacity: 0.9;
+      pointer-events: none;
+    }
+
+    .disc .hub {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: radial-gradient(circle at center,
+        #111 0 calc(var(--disc) * 0.0425),
+        rgba(255, 255, 255, 0.92) calc(var(--disc) * 0.0425) calc(var(--disc) * 0.051),
+        transparent calc(var(--disc) * 0.051) calc(var(--disc) * 0.066),
+        rgba(255, 255, 255, 0.88) calc(var(--disc) * 0.066) calc(var(--disc) * 0.076),
+        transparent calc(var(--disc) * 0.076));
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="wall">
+    <div id="fit">
+      <canvas id="plate" width="1216" height="1260"></canvas>
+      <canvas id="view"></canvas>
+      <button class="hot" id="hit-play" type="button" aria-label="Play or pause"></button>
+      <button class="hot" id="hit-stop" type="button" aria-label="Stop"></button>
+      <button class="hot" id="hit-prev" type="button" aria-label="Skip back"></button>
+      <button class="hot" id="hit-next" type="button" aria-label="Skip forward"></button>
+      <div class="hot slide" id="hit-volume" role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40"></div>
+      <div class="hot slide" id="hit-tone" role="slider" tabindex="0" aria-label="Tone, treble up, bass down" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"></div>
+    </div>
+    <div id="monitor">
+      <canvas id="monitor-plate"></canvas>
+      <div id="screen">
+        <div id="screen-cover"></div>
+        <div id="yt"><div id="yt-mount"></div></div>
+      </div>
+      <button class="hot" id="hit-power" type="button" aria-label="Power" aria-pressed="false"></button>
+    </div>
+    <div id="clock">
+      <div id="clock-shadow"></div>
+      <div id="clock-body"></div>
+      <div id="clock-cards"></div>
+      <div id="clock-colon"></div>
+      <div id="clock-dim"></div>
+      <div id="clock-led"></div>
+      <div id="clock-knob"></div>
+      <div class="hot slide" id="hit-light" role="slider" tabindex="0" aria-label="Light" aria-valuemin="20" aria-valuemax="100" aria-valuenow="80"></div>
+    </div>
+  </div>
+  <div id="rack">
+    <div id="rack-plank"></div>
+    <div id="rack-tools">
+      <button id="rack-add" type="button">ADD</button>
+      <input id="rack-label" type="text" maxlength="18" spellcheck="false" autocomplete="off" aria-label="Rack name" value="Jazz Vol.01">
+    </div>
+    <button id="rack-card" type="button" aria-label="Jazz Vol.01">
+      <span id="rack-name">Jazz</span>
+      <span id="rack-vol">Vol.01</span>
+    </button>
+    <div id="rack-window">
+      <div id="rack-groove"></div>
+    </div>
+    <div id="rack-ask" hidden>
+      <p>are you sure you wanna remove</p>
+      <div class="ask-row">
+        <button id="rack-ask-yes" type="button">yes</button>
+        <button id="rack-ask-no" type="button">no</button>
+      </div>
+    </div>
+    <div id="rack-title" hidden>
+    <span id="rack-title-who"></span>
+    <span id="rack-title-rule" aria-hidden="true"></span>
+    <span id="rack-title-name"></span>
+  </div>
+    <div id="rack-open" hidden>
+      <div class="jewel">
+        <button class="lid" type="button" aria-label="Close the case"><span class="face"></span><span class="face back"></span></button>
+        <div class="tray">
+          <button class="disc" type="button" aria-label="Play this disc"><span class="hub"></span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="dock">
+    <input id="link" type="text" spellcheck="false" autocomplete="off" placeholder="Paste a YouTube link" aria-label="YouTube link" value="https://www.youtube.com/playlist?list=PLYpryqQYUpeg">
+    <button id="rack-download" type="button">download</button>
+    <button id="rack-upload" type="button">upload</button>
+    <input id="rack-file" type="file" accept=".ini,.txt,text/plain" hidden>
+    <p id="link-note"></p>
+  </div>
+  <audio id="deck" preload="none"></audio>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

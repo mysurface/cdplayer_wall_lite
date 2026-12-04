@@ -1,0 +1,6 @@
+/index.html
+  Cache-Control: no-cache
+/main.js
+  Cache-Control: no-cache
+/cdrack/*
+  Cache-Control: no-cache

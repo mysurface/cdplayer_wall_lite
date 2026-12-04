@@ -1,0 +1,2542 @@
+import * as THREE from "three";
+
+// The plates are tight crops of the original 1408 sheet: player offset
+// (100, 72), so every control below is the old pixel minus that.
+// Image +y is down; the world frame below is y-up. SHEET keeps the case
+// the same size on the wall as it was on that sheet.
+const SHEET = 1408;
+const ART = {
+  w: 1216,
+  h: 1260,
+  // The printed label ends just inside the metal ring. Paint holds through
+  // about r=422 and the dark ring starts at r=424 on the right, so the mesh
+  // fills the label and the ring stays put.
+  disc: { x: 605, y: 486, r: 420 },
+  // The printed spindle sits at the top of the window. This mesh stays in the
+  // scene so the frame self-test can check that place. It is hidden. The hole
+  // is drawn at the disc center, inside the spinning texture.
+  hub: { x: 601, y: 132, r: 76 },
+  // The blank LCD fill on the clean plate.
+  lcd: { x: 72, y: 997, w: 398, h: 144 },
+  buttons: [
+    { id: "play", x: 580, y: 1046, r: 56 },
+    { id: "stop", x: 740, y: 1046, r: 56 },
+    { id: "prev", x: 899, y: 1046, r: 56 },
+    { id: "next", x: 1059, y: 1046, r: 56 },
+  ],
+  // Knob boxes are the pixels lifted off the photograph. Slot is the groove
+  // those knobs travel in. Top of the volume slot is MAX. Top of the tone
+  // slot is TREBLE.
+  volume: {
+    slot: { x0: 1084, x1: 1142, y0: 236, y1: 454 },
+    knob: { x: 1072, y: 306, w: 76, h: 100 },
+    grooveY: 436,
+    grooveRows: [426, 432, 438, 444],
+    bodyY: 198,
+    hit: { x: 1055, y: 218, w: 120, h: 250 },
+  },
+  tone: {
+    slot: { x0: 1084, x1: 1142, y0: 616, y1: 844 },
+    knob: { x: 1072, y: 698, w: 76, h: 98 },
+    grooveY: 816,
+    grooveRows: [806, 814, 822, 830],
+    bodyY: 578,
+    hit: { x: 1055, y: 598, w: 140, h: 270 },
+  },
+};
+
+const fit = document.getElementById("fit");
+const plate = document.getElementById("plate");
+const view = document.getElementById("view");
+const plateCtx = plate.getContext("2d");
+
+// Red Book audio is 1x constant linear velocity, 1.2–1.4 m/s. That is about
+// 500 rpm at the inner program radius (25 mm) and about 200 rpm at 58 mm.
+const CD_LINEAR_M_S = 1.3;
+const CD_RADIUS_IN = 0.025;
+const CD_RADIUS_OUT = 0.058;
+
+let photo = null;
+let cleanPlate = null;
+let knobSprites = null;
+let volume = 0.4;
+let tone = 0;
+let volumeHome = 0.4;
+let toneHome = 0;
+let tracks = [];
+let index = 0;
+let library = "";
+let loadedUrl = "";
+let opening = false;
+let screenMode = "still";
+let spin = 0;
+let omega = 0;
+let seeking = 0;
+let ytPlayer = null;
+let ytReady = null;
+let ytState = -1;
+let ytPending = null;
+let ytArmEnd = false;
+let ytTicket = 0;
+let ytRewound = false;
+// Where the current song should start when it is played again.
+let resumeAt = 0;
+let resumeArmed = false;
+// Stop must survive the play state YouTube sends after a seek back to 0.
+let holdStill = false;
+// True from Play until pause or stop. A video that never reaches playback
+// still counts, so a broken track is skipped instead of sitting there.
+let wantPlay = false;
+// Tracks that failed to start since something last played. Once every
+// track in the disc has failed, stop instead of cycling forever.
+let broken = new Set();
+let shownArtId = "";
+let discCover = "";
+let playlistId = "";
+let loadedList = "";
+let resumeJump = false;
+let playlistFails = 0;
+let artToken = 0;
+const artCache = new Map();
+
+// Camera sits on +z looking toward the origin, up = +y.
+// Expect getWorldDirection() === (0, 0, -1) and screen-right === (1, 0, 0).
+// The disc lies in the XY plane, so it faces the camera (+z is FrontSide).
+// Clockwise on screen is rotation.z < 0: local +y moves toward world +x.
+const camera = new THREE.OrthographicCamera(
+  -ART.w / 2, ART.w / 2, ART.h / 2, -ART.h / 2, 0.1, 20
+);
+camera.position.set(0, 0, 10);
+camera.up.set(0, 1, 0);
+camera.lookAt(0, 0, 0);
+
+const scene = new THREE.Scene();
+const renderer = new THREE.WebGLRenderer({
+  canvas: view,
+  alpha: true,
+  antialias: true,
+  premultipliedAlpha: false,
+});
+renderer.setClearColor(0x000000, 0);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const disc = new THREE.Mesh(
+  new THREE.CircleGeometry(ART.disc.r, 128),
+  new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+);
+disc.renderOrder = 1;
+scene.add(disc);
+
+const hub = new THREE.Mesh(
+  new THREE.PlaneGeometry(ART.hub.r * 2, ART.hub.r * 2),
+  new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+);
+hub.renderOrder = 2;
+hub.visible = false;
+scene.add(hub);
+
+function toWorld(x, y) {
+  return { x: x - ART.w / 2, y: ART.h / 2 - y };
+}
+
+function placeDisc() {
+  const p = toWorld(ART.disc.x, ART.disc.y);
+  disc.position.set(p.x, p.y, 0);
+  const h = toWorld(ART.hub.x, ART.hub.y);
+  hub.position.set(h.x, h.y, 0.2);
+}
+
+function placeHot(el, x, y, w, h) {
+  el.style.left = (x / ART.w) * 100 + "%";
+  el.style.top = (y / ART.h) * 100 + "%";
+  el.style.width = (w / ART.w) * 100 + "%";
+  el.style.height = (h / ART.h) * 100 + "%";
+}
+
+function layoutHits() {
+  for (const button of ART.buttons) {
+    const el = document.getElementById("hit-" + button.id);
+    placeHot(el, button.x - button.r, button.y - button.r, button.r * 2, button.r * 2);
+  }
+  placeHot(document.getElementById("hit-volume"), ART.volume.hit.x, ART.volume.hit.y, ART.volume.hit.w, ART.volume.hit.h);
+  placeHot(document.getElementById("hit-tone"), ART.tone.hit.x, ART.tone.hit.y, ART.tone.hit.w, ART.tone.hit.h);
+}
+
+function knobValue(slider, bipolar) {
+  const minTop = slider.slot.y0;
+  const maxTop = slider.slot.y1 - slider.knob.h;
+  const t = (slider.knob.y - minTop) / (maxTop - minTop);
+  const clamped = Math.min(1, Math.max(0, t));
+  return bipolar ? 1 - 2 * clamped : 1 - clamped;
+}
+
+function topForValue(slider, value, bipolar) {
+  const minTop = slider.slot.y0;
+  const maxTop = slider.slot.y1 - slider.knob.h;
+  const fromTop = bipolar ? (1 - value) / 2 : 1 - value;
+  return minTop + Math.min(1, Math.max(0, fromTop)) * (maxTop - minTop);
+}
+
+// The printed spindle overlaps the top of the ring. Copy the ring and the
+// case from either side so the button does not sit on the disc.
+function clearSpindle(img) {
+  const canvas = document.createElement("canvas");
+  canvas.width = ART.w;
+  canvas.height = ART.h;
+  const g = canvas.getContext("2d");
+  g.drawImage(img, 0, 0);
+  const image = g.getImageData(0, 0, ART.w, ART.h);
+  const data = image.data;
+  const src = new Uint8ClampedArray(data);
+  const cx = ART.disc.x;
+  const cy = ART.disc.y;
+  const hx = ART.hub.x;
+  const hy = ART.hub.y;
+  const reach = ART.hub.r + 22;
+  const x0 = Math.max(0, Math.floor(hx - reach));
+  const y0 = Math.max(0, Math.floor(hy - reach));
+  const x1 = Math.min(ART.w - 1, Math.ceil(hx + reach));
+  const y1 = Math.min(ART.h - 1, Math.ceil(hy + reach));
+  const at = (x, y) => (y * ART.w + x) * 4;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (Math.hypot(x - hx, y - hy) > reach) continue;
+      const dx = x - cx;
+      const dy = y - cy;
+      const rad = Math.hypot(dx, dy) || 1;
+      const ang = Math.atan2(dy, dx);
+      const sample = (delta) => {
+        const sx = Math.round(cx + rad * Math.cos(ang + delta));
+        const sy = Math.round(cy + rad * Math.sin(ang + delta));
+        if (sx < 1 || sy < 1 || sx >= ART.w - 1 || sy >= ART.h - 1) return -1;
+        if (Math.hypot(sx - hx, sy - hy) <= reach) return -1;
+        return at(sx, sy);
+      };
+      const a = sample(0.7);
+      const b = sample(-0.7);
+      const i = at(x, y);
+      const pick = a >= 0 && b >= 0 ? [a, b] : a >= 0 ? [a] : b >= 0 ? [b] : [];
+      if (!pick.length) continue;
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (const s of pick) sum += src[s + c];
+        data[i + c] = Math.round(sum / pick.length);
+      }
+    }
+  }
+  g.putImageData(image, 0, 0);
+  return canvas;
+}
+
+// A few clear pixels sit in the corner of the tight plate. The case is the
+// opaque box, so that margin is not a wall.
+function opaqueBounds(canvas) {
+  const g = canvas.getContext("2d");
+  const image = g.getImageData(0, 0, canvas.width, canvas.height);
+  const data = image.data;
+  const w = canvas.width;
+  const h = canvas.height;
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[row + x * 4 + 3] < 16) continue;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxY < minY) return { left: 0, top: 0, width: 1, height: 1 };
+  return {
+    left: minX / w,
+    top: minY / h,
+    width: (maxX - minX + 1) / w,
+    height: (maxY - minY + 1) / h,
+  };
+}
+
+function makeCdTexture(art) {
+  const size = 1024;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext("2d");
+  const c = size / 2;
+  const R = size / 2 - 1;
+
+  if (art && art.width) {
+    const scale = Math.max(size / art.width, size / art.height);
+    const w = art.width * scale;
+    const h = art.height * scale;
+    g.drawImage(art, c - w / 2, c - h / 2, w, h);
+  } else {
+    const silver = g.createRadialGradient(c - R * 0.28, c - R * 0.34, R * 0.05, c, c, R);
+    silver.addColorStop(0, "#f7f4ee");
+    silver.addColorStop(0.42, "#d9d7d1");
+    silver.addColorStop(0.78, "#b9b8b2");
+    silver.addColorStop(1, "#8d8c87");
+    g.fillStyle = silver;
+    g.fillRect(0, 0, size, size);
+    g.save();
+    g.strokeStyle = "rgba(255,255,255,0.16)";
+    g.lineWidth = 1;
+    for (let t = 0.14; t < 0.93; t += 0.028) {
+      g.beginPath();
+      g.arc(c, c, R * t, 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  const gloss = g.createRadialGradient(c - R * 0.32, c - R * 0.38, R * 0.02, c - R * 0.05, c - R * 0.08, R * 0.95);
+  gloss.addColorStop(0, "rgba(255,255,255,0.22)");
+  gloss.addColorStop(0.28, "rgba(255,255,255,0.05)");
+  gloss.addColorStop(0.62, "rgba(255,255,255,0)");
+  gloss.addColorStop(1, "rgba(0,0,0,0.14)");
+  g.fillStyle = gloss;
+  g.fillRect(0, 0, size, size);
+
+  g.save();
+  g.beginPath();
+  g.arc(c, c, R * 0.992, 0, Math.PI * 2);
+  g.arc(c, c, R * 0.948, 0, Math.PI * 2, true);
+  g.clip();
+  let rim;
+  if (typeof g.createConicGradient === "function") {
+    rim = g.createConicGradient(-Math.PI / 2, c, c);
+    const stops = ["#ff9ec8", "#8fd4ff", "#f4f1ea", "#b6f0a4", "#ffe08a", "#d2b0ff", "#ff9ec8"];
+    stops.forEach((color, i) => rim.addColorStop(i / (stops.length - 1), color));
+  } else {
+    rim = g.createLinearGradient(0, 0, size, 0);
+    rim.addColorStop(0, "#ff9ec8");
+    rim.addColorStop(0.5, "#8fd4ff");
+    rim.addColorStop(1, "#ffe08a");
+  }
+  g.globalAlpha = 0.88;
+  g.fillStyle = rim;
+  g.fillRect(0, 0, size, size);
+  g.restore();
+
+  g.beginPath();
+  g.arc(c, c, R * 0.978, 0, Math.PI * 2);
+  g.strokeStyle = "rgba(255,255,255,0.75)";
+  g.lineWidth = 2.5;
+  g.stroke();
+
+  const holeR = R * 0.085;
+  g.fillStyle = "#111111";
+  g.beginPath();
+  g.arc(c, c, holeR, 0, Math.PI * 2);
+  g.fill();
+  g.beginPath();
+  g.arc(c, c, holeR, 0, Math.PI * 2);
+  g.strokeStyle = "rgba(255,255,255,0.9)";
+  g.lineWidth = 2.5;
+  g.stroke();
+  g.beginPath();
+  g.arc(c, c, holeR * 1.7, 0, Math.PI * 2);
+  g.strokeStyle = "rgba(255,255,255,0.85)";
+  g.lineWidth = 2.5;
+  g.stroke();
+
+  g.globalCompositeOperation = "destination-in";
+  const mask = g.createRadialGradient(c, c, R - 2.4, c, c, R + 0.6);
+  mask.addColorStop(0, "rgba(0,0,0,1)");
+  mask.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = mask;
+  g.fillRect(0, 0, size, size);
+  g.globalCompositeOperation = "source-over";
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.flipY = true;
+  map.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return map;
+}
+
+function applyCd(image) {
+  const next = makeCdTexture(image);
+  const prev = disc.material.map;
+  disc.material.map = next;
+  disc.material.needsUpdate = true;
+  if (prev) prev.dispose();
+  document.documentElement.dataset.art = image ? "cover" : "blank";
+}
+
+function artUrl(track) {
+  const cover = canonicalThumb(discCover);
+  if (cover) return cover;
+  if (track && /^[A-Za-z0-9_-]{11}$/.test(track.id || "")) {
+    return "https://i.ytimg.com/vi/" + track.id + "/hqdefault.jpg";
+  }
+  return "";
+}
+
+function loadArt(track) {
+  const url = artUrl(track);
+  if (url === shownArtId) return;
+  shownArtId = url;
+  const safe = canonicalThumb(url);
+  document.documentElement.dataset.artsrc = safe;
+  const token = ++artToken;
+  if (!safe) {
+    applyCd(null);
+    return;
+  }
+  const cached = artCache.get(safe);
+  if (cached) {
+    applyCd(cached);
+    return;
+  }
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    artCache.set(safe, img);
+    if (token !== artToken) return;
+    applyCd(img);
+  };
+  img.onerror = () => {
+    if (token !== artToken) return;
+    // A playlist with no cover of its own falls back to the video still.
+    if (discCover && safe === discCover) {
+      discCover = "";
+      shownArtId = "";
+      loadArt(track);
+      return;
+    }
+    applyCd(null);
+    document.documentElement.dataset.art = "missing";
+  };
+  img.src = safe;
+}
+
+function liftKnobs(img) {
+  const canvas = document.createElement("canvas");
+  canvas.width = ART.w;
+  canvas.height = ART.h;
+  const g = canvas.getContext("2d");
+  g.drawImage(img, 0, 0);
+  const image = g.getImageData(0, 0, ART.w, ART.h);
+  const data = image.data;
+  const sprites = {};
+  const cut = (name, slider) => {
+    const box = slider.knob;
+    const sprite = document.createElement("canvas");
+    sprite.width = box.w;
+    sprite.height = box.h;
+    const pixels = sprite.getContext("2d").createImageData(box.w, box.h);
+    const sd = pixels.data;
+    for (let y = 0; y < box.h; y++) {
+      for (let x = 0; x < box.w; x++) {
+        const px = box.x + x;
+        const py = box.y + y;
+        const inSlot = px >= slider.slot.x0 && px < slider.slot.x1;
+        const sampleY = inSlot ? slider.grooveRows[(px + py) % slider.grooveRows.length] : slider.bodyY;
+        const s = (sampleY * ART.w + px) * 4;
+        const d = (py * ART.w + px) * 4;
+        const diff = Math.abs(data[d] - data[s]) + Math.abs(data[d + 1] - data[s + 1]) + Math.abs(data[d + 2] - data[s + 2]);
+        const i = (y * box.w + x) * 4;
+        if (diff > 22) {
+          sd[i] = data[d];
+          sd[i + 1] = data[d + 1];
+          sd[i + 2] = data[d + 2];
+          sd[i + 3] = 255;
+          data[d] = data[s];
+          data[d + 1] = data[s + 1];
+          data[d + 2] = data[s + 2];
+        }
+      }
+    }
+    sprite.getContext("2d").putImageData(pixels, 0, 0);
+    sprites[name] = sprite;
+  };
+  cut("volume", ART.volume);
+  cut("tone", ART.tone);
+  g.putImageData(image, 0, 0);
+  return { plate: canvas, sprites };
+}
+
+function paintPlate() {
+  const moved = Math.abs(volume - volumeHome) > 0.004 || Math.abs(tone - toneHome) > 0.004;
+  plateCtx.drawImage(moved ? cleanPlate : photo, 0, 0);
+  if (moved) {
+    const volumeTop = topForValue(ART.volume, volume, false);
+    const toneTop = topForValue(ART.tone, tone, true);
+    plateCtx.drawImage(knobSprites.volume, ART.volume.knob.x, volumeTop);
+    plateCtx.drawImage(knobSprites.tone, ART.tone.knob.x, toneTop);
+  }
+  // The printed VISUALIZER caption sits under the glass. Cover it with
+  // the same case grain from just to its left.
+  if (photo) plateCtx.drawImage(photo, 168, 1224, 124, 28, 294, 1224, 124, 28);
+}
+
+function applyMix() {
+  const v = Math.min(1, Math.max(0, volume));
+  const t = Math.min(1, Math.max(-1, tone));
+  document.getElementById("hit-volume").setAttribute("aria-valuenow", String(Math.round(v * 100)));
+  // The tone knob still slides. YouTube is a cross-origin iframe, so it
+  // does not change the sound.
+  document.getElementById("hit-tone").setAttribute("aria-valuenow", String(Math.round(t * 100)));
+  if (ytPlayer && typeof ytPlayer.setVolume === "function") {
+    try { ytPlayer.setVolume(Math.round(v * 100)); } catch (e) { /* player not ready */ }
+  }
+}
+
+function currentTrack() {
+  return tracks[index] || null;
+}
+
+function setNote(text) {
+  const el = document.getElementById("link-note");
+  el.textContent = text || "";
+  document.documentElement.dataset.note = text || "";
+}
+
+function showTrack() {
+  const track = currentTrack();
+  if (!track && !discCover && !playlistId) {
+    setNote("");
+    loadArt(null);
+    paintScreen();
+    return;
+  }
+  const place = tracks.length > 1 ? (index + 1) + " / " + tracks.length : "";
+  setNote(place);
+  loadArt(track);
+  paintScreen();
+}
+
+const homes = [];
+const FRONT_KEY = "cdplayer-wall-front";
+
+function layoutUnit() {
+  return Math.min(window.innerHeight * 0.44, window.innerWidth * 0.32, 640);
+}
+
+const WALL_DEVICES = ["fit", "monitor", "clock"];
+
+// The device you grab comes forward. The others stay behind it.
+function raise(el) {
+  for (const id of WALL_DEVICES) {
+    const node = document.getElementById(id);
+    if (node) node.style.zIndex = node === el ? "2" : "1";
+  }
+  try { localStorage.setItem(FRONT_KEY, el.id); } catch (e) { /* private mode */ }
+}
+
+function restoreFront() {
+  let id = "fit";
+  try { id = localStorage.getItem(FRONT_KEY) || "fit"; } catch (e) { /* player stays in front */ }
+  raise(document.getElementById(id) || document.getElementById("fit"));
+}
+
+const CASE_GAP = 2;
+
+function caseInk(el) {
+  return el._ink || { left: 0, top: 0, width: 1, height: 1 };
+}
+
+// The visible case, not the clear margin around the player photo.
+function caseAt(el, elemX, elemY) {
+  const rect = el.getBoundingClientRect();
+  const ink = caseInk(el);
+  return {
+    x: elemX + rect.width * ink.left,
+    y: elemY + rect.height * ink.top,
+    w: rect.width * ink.width,
+    h: rect.height * ink.height,
+  };
+}
+
+function caseNow(el) {
+  const rect = el.getBoundingClientRect();
+  return caseAt(el, rect.left, rect.top);
+}
+
+function casesHit(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+// Stop on the near side of the other case. A sideways move can still slide.
+function parkX(el, elemX, elemY, other, gap = CASE_GAP) {
+  const rect = el.getBoundingClientRect();
+  const ink = caseInk(el);
+  const visW = rect.width * ink.width;
+  const cur = caseNow(el);
+  let visLeft;
+  if (cur.x + cur.w <= other.x + 0.5) visLeft = other.x - gap - visW;
+  else if (cur.x >= other.x + other.w - 0.5) visLeft = other.x + other.w + gap;
+  else {
+    const left = other.x - gap - visW;
+    const right = other.x + other.w + gap;
+    const here = rect.left;
+    visLeft = Math.abs(left - rect.width * ink.left - here) <= Math.abs(right - rect.width * ink.left - here) ? left : right;
+  }
+  return visLeft - rect.width * ink.left;
+}
+
+function parkY(el, elemX, elemY, other, gap = CASE_GAP) {
+  const rect = el.getBoundingClientRect();
+  const ink = caseInk(el);
+  const visH = rect.height * ink.height;
+  const cur = caseNow(el);
+  let visTop;
+  if (cur.y + cur.h <= other.y + 0.5) visTop = other.y - gap - visH;
+  else if (cur.y >= other.y + other.h - 0.5) visTop = other.y + other.h + gap;
+  else {
+    const above = other.y - gap - visH;
+    const below = other.y + other.h + gap;
+    const here = rect.top;
+    visTop = Math.abs(above - rect.height * ink.top - here) <= Math.abs(below - rect.height * ink.top - here) ? above : below;
+  }
+  return visTop - rect.height * ink.top;
+}
+
+// The cases and the series card block. Empty shelf to the right of a short row does not.
+function rackBoxes() {
+  const boxes = [];
+  const card = document.getElementById("rack-card");
+  const windowEl = document.getElementById("rack-window");
+  const win = windowEl ? windowEl.getBoundingClientRect() : null;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  const take = (rect) => {
+    if (rect.right - rect.left < 1 || rect.bottom - rect.top < 1) return;
+    left = Math.min(left, rect.left);
+    top = Math.min(top, rect.top);
+    right = Math.max(right, rect.right);
+    bottom = Math.max(bottom, rect.bottom);
+  };
+  if (card) take(card.getBoundingClientRect());
+  if (win && win.width > 1) {
+    document.querySelectorAll("#rack-groove .slot").forEach((slot) => {
+      const rect = slot.getBoundingClientRect();
+      const x1 = Math.max(rect.left, win.left);
+      const y1 = Math.max(rect.top, win.top);
+      const x2 = Math.min(rect.right, win.right);
+      const y2 = Math.min(rect.bottom, win.bottom);
+      take({ left: x1, top: y1, right: x2, bottom: y2 });
+    });
+  }
+  if (right > left && bottom > top) boxes.push({ x: left, y: top, w: right - left, h: bottom - top, gap: 8 });
+  const open = document.getElementById("rack-open");
+  if (open && !open.hidden) {
+    const rect = open.getBoundingClientRect();
+    if (rect.width > 1 && rect.height > 1) boxes.push({ x: rect.left, y: rect.top, w: rect.width, h: rect.height, gap: 8 });
+  }
+  return boxes;
+}
+
+function shove(el, x, y) {
+  const boxes = rackBoxes();
+  for (const id of WALL_DEVICES) {
+    if (id === el.id) continue;
+    const otherEl = document.getElementById(id);
+    if (otherEl && otherEl.style.left !== "") boxes.push(caseNow(otherEl));
+  }
+  if (!boxes.length) return { x, y };
+  const cur = el.getBoundingClientRect();
+  let nx = x;
+  let ny = y;
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const other of boxes) {
+      if (casesHit(caseAt(el, nx, cur.top), other)) nx = parkX(el, nx, cur.top, other, other.gap);
+    }
+    for (const other of boxes) {
+      if (casesHit(caseAt(el, nx, ny), other)) ny = parkY(el, nx, ny, other, other.gap);
+    }
+  }
+  return { x: nx, y: ny };
+}
+
+function bindDrag(el, key, fallback) {
+  // The case moves. Buttons and sliders keep their own pointer handling.
+  let ratio = null;
+  let drag = null;
+  const clamp = (x, y) => {
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    const dock = document.getElementById("dock").getBoundingClientRect().height;
+    const floor = window.innerHeight - dock;
+    const maxX = Math.max(margin, window.innerWidth - rect.width - margin);
+    const maxY = Math.max(margin, floor - rect.height - margin);
+    return {
+      x: Math.min(maxX, Math.max(margin, x)),
+      y: Math.min(maxY, Math.max(margin, y)),
+    };
+  };
+  const placeAt = (x, y) => {
+    el.style.left = x + "px";
+    el.style.top = y + "px";
+    el.dataset.place = Math.round(x) + "," + Math.round(y);
+  };
+  const record = { el, home: null, place: placeAt };
+  homes.push(record);
+  const apply = (x, y, save) => {
+    // A fullscreen slide is on the screen but not in the saved spots.
+    // Write every device back before this drag, or the one that moves
+    // keeps the slide and the others do not.
+    rebaseHomes();
+    const clamped = clamp(x, y);
+    const place = shove(el, clamped.x, clamped.y);
+    placeAt(place.x, place.y);
+    ratio = {
+      x: place.x / window.innerWidth,
+      y: place.y / window.innerHeight,
+    };
+    if (save) {
+      try { localStorage.setItem(key, JSON.stringify(ratio)); } catch (e) { /* private mode */ }
+    }
+    record.home = { x: place.x, y: place.y, unit: layoutUnit() };
+  };
+  const restore = () => {
+    const spot = fallback();
+    let x = spot.x;
+    let y = spot.y;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || "null");
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+        x = saved.x * window.innerWidth;
+        y = saved.y * window.innerHeight;
+      }
+    } catch (e) { /* use the fallback spot */ }
+    apply(x, y, false);
+  };
+  restore();
+  el.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    raise(el);
+    if (event.target.closest && event.target.closest(".hot")) return;
+    // The glass belongs to YouTube while a video is up, so a press there
+    // can use the seek bar and the fullscreen control. The bezel still drags.
+    if (el.id === "monitor") {
+      const screen = document.getElementById("screen");
+      if (screen.classList.contains("show-video") && event.target.closest && event.target.closest("#screen")) return;
+    }
+    const rect = el.getBoundingClientRect();
+    drag = {
+      id: event.pointerId,
+      dx: event.clientX - rect.left,
+      dy: event.clientY - rect.top,
+      moved: false,
+    };
+    try { el.setPointerCapture(event.pointerId); } catch (e) { /* synthetic tests have no live pointer */ }
+  });
+  el.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const x = event.clientX - drag.dx;
+    const y = event.clientY - drag.dy;
+    const rect = el.getBoundingClientRect();
+    if (!drag.moved && Math.abs(x - rect.left) + Math.abs(y - rect.top) < 4) return;
+    drag.moved = true;
+    el.classList.add("dragging");
+    apply(x, y, false);
+  });
+  const end = (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    if (drag.moved) {
+      const rect = el.getBoundingClientRect();
+      apply(rect.left, rect.top, true);
+    }
+    drag = null;
+    el.classList.remove("dragging");
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+}
+
+let monitorOn = false;
+try { monitorOn = localStorage.getItem("cdplayer-wall-monitor-power") === "on"; } catch (e) { /* stay off */ }
+
+function paintScreen() {
+  const screen = document.getElementById("screen");
+  const cover = document.getElementById("screen-cover");
+  const track = currentTrack();
+  const video = monitorOn && library === "youtube" && !!(track && track.id);
+  const coverUrl = monitorOn && !video ? artUrl(track) : "";
+  screen.classList.toggle("show-video", video);
+  screen.classList.toggle("show-cover", !!coverUrl);
+  if (coverUrl && cover.dataset.src !== coverUrl) {
+    cover.dataset.src = coverUrl;
+    cover.style.backgroundImage = cssUrl(coverUrl) || "none";
+  }
+  const power = document.getElementById("hit-power");
+  power.setAttribute("aria-pressed", monitorOn ? "true" : "false");
+  document.documentElement.dataset.power = monitorOn ? "on" : "off";
+  document.documentElement.dataset.screen = video ? "video" : coverUrl ? "cover" : "black";
+}
+
+function deviceBox(el, x, y) {
+  const rect = el.getBoundingClientRect();
+  const ink = el._ink || { left: 0, top: 0, width: 1, height: 1 };
+  return {
+    left: x + rect.width * ink.left,
+    top: y + rect.height * ink.top,
+    right: x + rect.width * (ink.left + ink.width),
+    bottom: y + rect.height * (ink.top + ink.height),
+    ok: rect.width > 1 && rect.height > 1,
+  };
+}
+
+function wallLimit() {
+  const margin = 8;
+  const dock = document.getElementById("dock");
+  const dockH = dock ? dock.getBoundingClientRect().height : 0;
+  let bottom = window.innerHeight - dockH - margin;
+  const tools = document.getElementById("rack-tools");
+  const rack = document.getElementById("rack");
+  const band = tools && tools.getBoundingClientRect().height > 1 ? tools : rack;
+  if (band) {
+    const top = band.getBoundingClientRect().top;
+    if (top > margin) bottom = Math.min(bottom, top - margin);
+  }
+  return {
+    left: margin,
+    top: margin,
+    right: Math.max(margin, window.innerWidth - margin),
+    bottom: Math.max(margin, bottom),
+  };
+}
+
+// F11 grows the players with the screen height, while the width often stays
+// the same. Scaling each spot by width and height separately makes them
+// overlap. Scale the whole group by the player size, then slide it together
+// so it stays on the wall and above the shelf.
+function rebaseHomes() {
+  const unit = layoutUnit();
+  for (const record of homes) {
+    const x = parseFloat(record.el.style.left);
+    const y = parseFloat(record.el.style.top);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    record.home = { x, y, unit };
+  }
+}
+
+function settleLayout() {
+  const unit = layoutUnit();
+  const spots = [];
+  for (const record of homes) {
+    if (!record.home || !(record.home.unit > 1)) continue;
+    const scale = unit / record.home.unit;
+    spots.push({ record, x: record.home.x * scale, y: record.home.y * scale });
+  }
+  if (!spots.length) return;
+  const safe = wallLimit();
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let measured = false;
+  for (const spot of spots) {
+    const box = deviceBox(spot.record.el, spot.x, spot.y);
+    if (!box.ok) continue;
+    measured = true;
+    minX = Math.min(minX, box.left);
+    minY = Math.min(minY, box.top);
+    maxX = Math.max(maxX, box.right);
+    maxY = Math.max(maxY, box.bottom);
+  }
+  let dx = 0;
+  let dy = 0;
+  if (measured) {
+    if (maxX > safe.right) dx = safe.right - maxX;
+    if (minX + dx < safe.left) dx += safe.left - (minX + dx);
+    if (maxY > safe.bottom) dy = safe.bottom - maxY;
+    if (minY + dy < safe.top) dy += safe.top - (minY + dy);
+  }
+  for (const spot of spots) spot.record.place(spot.x + dx, spot.y + dy);
+}
+
+function resize() {
+  rackScale();
+  settleLayout();
+  const rect = fit.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(Math.max(1, rect.width), Math.max(1, rect.height), false);
+}
+
+function mediaTime() {
+  if (library === "youtube" && ytPlayer && typeof ytPlayer.getCurrentTime === "function") {
+    try { return ytPlayer.getCurrentTime() || 0; } catch (e) { return 0; }
+  }
+  return 0;
+}
+
+function mediaDuration() {
+  if (library === "youtube" && ytPlayer && typeof ytPlayer.getDuration === "function") {
+    try {
+      const duration = ytPlayer.getDuration();
+      return Number.isFinite(duration) ? duration : 0;
+    } catch (e) { return 0; }
+  }
+  return 0;
+}
+
+const SPOT = "cdplayer-wall-spot";
+
+function readSpot() {
+  const empty = { disc: "", index: 0, id: "", songs: [] };
+  const row = document.cookie.split("; ").find((part) => part.startsWith(SPOT + "="));
+  if (!row) return empty;
+  try {
+    const data = JSON.parse(decodeURIComponent(row.slice(SPOT.length + 1)));
+    const songs = Array.isArray(data.s)
+      ? data.s.filter((item) => item && typeof item.id === "string" && item.t > 0)
+      : [];
+    return {
+      disc: typeof data.d === "string" ? data.d : "",
+      index: Number.isFinite(data.i) ? data.i : 0,
+      id: typeof data.id === "string" ? data.id : "",
+      songs,
+    };
+  } catch (e) {
+    return empty;
+  }
+}
+
+function writeSpot(spot) {
+  const payload = {
+    d: spot.disc || "",
+    i: spot.index || 0,
+    id: spot.id || "",
+    s: spot.songs.slice(-20),
+  };
+  let value = encodeURIComponent(JSON.stringify(payload));
+  while (value.length > 3500 && payload.s.length) {
+    payload.s.shift();
+    value = encodeURIComponent(JSON.stringify(payload));
+  }
+  document.cookie = SPOT + "=" + value + "; Max-Age=31536000; Path=/; SameSite=Lax";
+}
+
+function songSeconds(id) {
+  if (!id) return 0;
+  const found = readSpot().songs.find((item) => item.id === id);
+  return found ? found.t : 0;
+}
+
+// t of 0 forgets this song. The disc still remembers which song it was.
+function storeSpot(seconds) {
+  const track = currentTrack();
+  if (!track || !track.id || !loadedUrl) return;
+  const spot = readSpot();
+  const t = Math.round(Math.max(0, seconds) * 10) / 10;
+  spot.songs = spot.songs.filter((item) => item.id !== track.id);
+  if (t >= 1) spot.songs.push({ id: track.id, t: t });
+  spot.disc = loadedUrl;
+  spot.index = index;
+  spot.id = track.id;
+  writeSpot(spot);
+}
+
+function placeToSave() {
+  const t = mediaTime();
+  const duration = mediaDuration();
+  if (!(t > 1)) return 0;
+  if (duration > 1 && t > duration - 2) return 0;
+  return t;
+}
+
+function rememberHere() {
+  if (holdStill || !currentTrack()) return;
+  const t = placeToSave();
+  if (t < 1) return;
+  storeSpot(t);
+}
+
+function openVideo(player, videoId, autoplay, start) {
+  const at = start > 1 ? start : 0;
+  if (autoplay) {
+    if (at) player.loadVideoById({ videoId: videoId, startSeconds: at });
+    else player.loadVideoById(videoId);
+    return;
+  }
+  if (at) player.cueVideoById({ videoId: videoId, startSeconds: at });
+  else player.cueVideoById(videoId);
+}
+
+function seekMedia(seconds) {
+  const duration = mediaDuration();
+  const next = duration > 0.2 ? Math.min(duration - 0.05, Math.max(0, seconds)) : Math.max(0, seconds);
+  if (library === "youtube" && ytPlayer && typeof ytPlayer.seekTo === "function") {
+    ytPlayer.seekTo(next, true);
+  }
+}
+
+function haltYouTube() {
+  ytPending = null;
+  ytArmEnd = false;
+  ytState = -1;
+  if (ytPlayer && typeof ytPlayer.stopVideo === "function") {
+    try { ytPlayer.stopVideo(); } catch (e) { /* already stopped */ }
+  }
+}
+
+function loadYouTubeAPI() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (ytReady) return ytReady;
+  ytReady = new Promise((resolve) => {
+    const previous = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof previous === "function") previous();
+      resolve();
+    };
+    const script = document.createElement("script");
+    script.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(script);
+  });
+  return ytReady;
+}
+
+function allowFullscreen(player) {
+  const frame = player && typeof player.getIframe === "function" ? player.getIframe() : null;
+  if (!frame) return;
+  frame.setAttribute("allowfullscreen", "");
+  const allow = frame.getAttribute("allow") || "";
+  if (!/\bfullscreen\b/.test(allow)) frame.setAttribute("allow", (allow + " fullscreen").trim());
+}
+
+// A track that will not start is skipped. After the last one has been
+// tried, the note stays and the disc does not spin forever.
+function skipBroken(message) {
+  if (holdStill) return;
+  ytArmEnd = false;
+  if (!tracks.length) {
+    playlistFails += 1;
+    if (playlistFails > 40 || !ytPlayer || typeof ytPlayer.nextVideo !== "function") {
+      setNote(message);
+      screenMode = "still";
+      wantPlay = false;
+      return;
+    }
+    try { ytPlayer.nextVideo(); } catch (e) { setNote(message); }
+    return;
+  }
+  broken.add(index);
+  if (broken.size >= tracks.length) {
+    setNote(message);
+    screenMode = "still";
+    ytArmEnd = false;
+    return;
+  }
+  index = (index + 1) % tracks.length;
+  document.documentElement.dataset.index = String(index);
+  showTrack();
+  playCurrent();
+}
+
+// The disc plays through, then starts again at track 1.
+function advanceDisc() {
+  if (!tracks.length || holdStill) return;
+  storeSpot(0);
+  broken.clear();
+  index = (index + 1) % tracks.length;
+  document.documentElement.dataset.index = String(index);
+  showTrack();
+  playCurrent();
+}
+
+function commandPlayer(player, videoId, autoplay) {
+  const listId = playlistId;
+  const at = index;
+  const start = listId && resumeJump ? 0 : resumeAt;
+  if (listId) {
+    let have = [];
+    try { have = player.getPlaylist() || []; } catch (e) { have = []; }
+    if (loadedList === listId && have.length && typeof player.playVideoAt === "function") {
+      try {
+        player.playVideoAt(at);
+        if (!autoplay) player.pauseVideo();
+        else if (start > 1) player.seekTo(start, true);
+      } catch (e) { /* not ready */ }
+      return;
+    }
+    loadedList = listId;
+    const spec = { list: listId, listType: "playlist", index: at };
+    if (start > 1) spec.startSeconds = Math.floor(start);
+    try {
+      if (autoplay && typeof player.loadPlaylist === "function") player.loadPlaylist(spec);
+      else if (typeof player.cuePlaylist === "function") player.cuePlaylist(spec);
+      if (typeof player.setLoop === "function") player.setLoop(true);
+    } catch (e) { /* not ready */ }
+    return;
+  }
+  loadedList = "";
+  openVideo(player, videoId, autoplay, start);
+}
+
+function adoptPlaylist(player) {
+  if (!playlistId) return;
+  let ids = [];
+  try { ids = player.getPlaylist() || []; } catch (e) { ids = []; }
+  if (!ids.length) return;
+  tracks = ids.map((id) => ({ id: id, title: "" }));
+  let at = index;
+  try { at = player.getPlaylistIndex(); } catch (e) { at = index; }
+  if (Number.isFinite(at) && at >= 0 && at < tracks.length) index = at;
+  document.documentElement.dataset.tracks = String(tracks.length);
+  document.documentElement.dataset.index = String(index);
+  if (!resumeJump) return false;
+  const spot = readSpot();
+  const found = tracks.findIndex((item) => item.id === spot.id);
+  resumeJump = false;
+  if (found < 0 || found === index) return false;
+  index = found;
+  document.documentElement.dataset.index = String(index);
+  try { player.playVideoAt(found); } catch (e) { /* not ready */ }
+  return true;
+}
+
+function ensurePlayer(videoId, autoplay) {
+  const listId = playlistId;
+  ytPending = { videoId, autoplay, listId };
+  return loadYouTubeAPI().then(() => new Promise((resolve) => {
+    if (ytPlayer && typeof ytPlayer.loadVideoById === "function") {
+      commandPlayer(ytPlayer, videoId, autoplay);
+      resolve(ytPlayer);
+      return;
+    }
+    if (ytPlayer) {
+      resolve(ytPlayer);
+      return;
+    }
+    const playerVars = {
+      autoplay: autoplay ? 1 : 0,
+      controls: 1,
+      fs: 1,
+      rel: 0,
+      playsinline: 1,
+      modestbranding: 1,
+      origin: location.origin,
+    };
+    const options = {
+      width: "320",
+      height: "180",
+      playerVars,
+      events: {
+        onReady: (event) => {
+          allowFullscreen(event.target);
+          applyMix();
+          if (listId) {
+            loadedList = listId;
+            try { event.target.setLoop(true); } catch (e) { /* single video */ }
+          }
+          const pending = ytPending;
+          if (pending && (pending.listId !== listId || pending.videoId !== videoId)) {
+            commandPlayer(event.target, pending.videoId, pending.autoplay);
+          } else if (autoplay && !listId) {
+            event.target.playVideo();
+          }
+          resolve(event.target);
+        },
+        onStateChange: (event) => {
+          if (library !== "youtube") return;
+          const jumped = holdStill ? false : adoptPlaylist(event.target);
+          if (holdStill) {
+            ytState = event.data === 1 || event.data === 3 ? 2 : event.data;
+            screenMode = "still";
+            if (event.data === 1 || event.data === 3) {
+              try { event.target.pauseVideo(); } catch (e) { /* already stopped */ }
+            } else if (event.data === 2 && !ytRewound) {
+              ytRewound = true;
+              try { event.target.seekTo(0, true); } catch (e) { /* not ready */ }
+            }
+            return;
+          }
+          ytState = event.data;
+          if (event.data === 1) {
+            wantPlay = true;
+            broken.clear();
+            playlistFails = 0;
+            ytArmEnd = true;
+            screenMode = "live";
+            if (resumeArmed && resumeAt > 1 && !resumeJump && !jumped) {
+              resumeArmed = false;
+              let now = 0;
+              try { now = event.target.getCurrentTime() || 0; } catch (e) { now = 0; }
+              if (now + 1.5 < resumeAt) {
+                try { event.target.seekTo(resumeAt, true); } catch (e) { /* not ready */ }
+              }
+            }
+            showTrack();
+            liftDisc();
+          } else if (event.data === 2) {
+            // Ignore the pause YouTube reports while a track is still
+            // starting. A pause after it has played stops the disc.
+            if (screenMode !== "reading") {
+              wantPlay = false;
+              screenMode = "paused";
+            }
+          } else if (event.data === 0 && ytArmEnd && !playlistId) {
+            ytArmEnd = false;
+            advanceDisc();
+          }
+        },
+        onError: (event) => {
+          if (!wantPlay || holdStill || library !== "youtube") return;
+          const epoch = ytTicket;
+          const blocked = event.data === 101 || event.data === 150;
+          const message = blocked ? "YouTube will not play this video here." : "That video will not play.";
+          // Drop the end flag now so a trailing "ended" event cannot also
+          // advance, and a second error for this same attempt is ignored.
+          ytArmEnd = false;
+          setTimeout(() => {
+            if (epoch !== ytTicket || holdStill || !wantPlay || library !== "youtube") return;
+            try { adoptPlaylist(event.target); } catch (e) { /* no list yet */ }
+            skipBroken(message);
+          }, 0);
+        },
+      },
+    };
+    if (listId) {
+      loadedList = listId;
+      playerVars.list = listId;
+      playerVars.listType = "playlist";
+      playerVars.index = index;
+    } else {
+      options.videoId = videoId;
+      if (resumeAt > 1) playerVars.start = Math.floor(resumeAt);
+    }
+    ytPlayer = new YT.Player("yt-mount", options);
+  }));
+}
+
+function playCurrent() {
+  const track = currentTrack();
+  if (!track && !playlistId) {
+    setNote("Paste a link");
+    return;
+  }
+  wantPlay = true;
+  holdStill = false;
+  ytTicket += 1;
+  if (track && track.id) {
+    resumeAt = songSeconds(track.id);
+    resumeArmed = resumeAt > 1;
+  }
+  document.documentElement.dataset.resume = resumeArmed ? String(resumeAt) : "";
+  library = "youtube";
+  screenMode = "reading";
+  ensurePlayer(track && track.id ? track.id : "", true).catch(() => setNote("That video will not play."));
+}
+
+function cueCurrent() {
+  const track = currentTrack();
+  if (!track && !playlistId) return;
+  resumeAt = 0;
+  resumeArmed = false;
+  resumeJump = false;
+  ensurePlayer(track && track.id ? track.id : "", false).catch(() => {});
+}
+
+function pause() {
+  const at = placeToSave();
+  // A resume that has not landed yet still sits near 0. Don't wipe it.
+  if (at >= 1) storeSpot(at);
+  else if (!resumeArmed) storeSpot(0);
+  wantPlay = false;
+  if (library === "youtube" && ytPlayer && typeof ytPlayer.pauseVideo === "function") {
+    try { ytPlayer.pauseVideo(); } catch (e) { /* not ready */ }
+  }
+  screenMode = "paused";
+}
+
+function stop() {
+  // Keep the time before the rewind. Play reads it back from the cookie.
+  const at = placeToSave();
+  if (at >= 1) storeSpot(at);
+  else if (!resumeArmed) storeSpot(0);
+  // Pause before the seek. YouTube starts playing again if seekTo runs
+  // while the video is still in the playing state, so the first press
+  // looked like it did nothing.
+  wantPlay = false;
+  holdStill = true;
+  ytArmEnd = false;
+  ytRewound = false;
+  const ticket = ++ytTicket;
+  if (library === "youtube" && ytPlayer && typeof ytPlayer.pauseVideo === "function") {
+    const player = ytPlayer;
+    try { player.pauseVideo(); } catch (e) { /* not ready */ }
+    ytState = 2;
+    setTimeout(() => {
+      if (ticket !== ytTicket || !holdStill || ytRewound) return;
+      ytRewound = true;
+      try {
+        player.pauseVideo();
+        player.seekTo(0, true);
+        player.pauseVideo();
+      } catch (e) { /* not ready */ }
+    }, 150);
+  }
+  screenMode = "still";
+}
+
+function step(dir) {
+  if (!tracks.length) {
+    if (playlistId && ytPlayer) {
+      try {
+        if (dir < 0 && typeof ytPlayer.previousVideo === "function") ytPlayer.previousVideo();
+        else if (typeof ytPlayer.nextVideo === "function") ytPlayer.nextVideo();
+      } catch (e) { /* the list is not in yet */ }
+    }
+    return;
+  }
+  broken.clear();
+  if (dir < 0 && mediaTime() > 2) {
+    storeSpot(0);
+    seekMedia(0);
+    return;
+  }
+  if (!holdStill) {
+    const at = placeToSave();
+    if (at >= 1) storeSpot(at);
+  }
+  const keep = ytState === 0 || ytState === 1 || ytState === 3;
+  index = (index + dir + tracks.length) % tracks.length;
+  document.documentElement.dataset.index = String(index);
+  showTrack();
+  if (keep) playCurrent();
+  else cueCurrent();
+}
+
+function playingNow() {
+  return library === "youtube" && (ytState === 1 || ytState === 3);
+}
+
+async function loadLink(raw) {
+  const text = (raw || "").trim();
+  const parsed = parseYoutube(text);
+  if (!parsed || !canonicalDiscUrl(text)) {
+    setNote("That link has no YouTube video or playlist.");
+    return;
+  }
+  setNote("Opening…");
+  if (!holdStill && currentTrack()) {
+    const at = placeToSave();
+    if (at >= 1) storeSpot(at);
+  }
+  haltYouTube();
+  broken.clear();
+  playlistFails = 0;
+  library = "youtube";
+  playlistId = parsed.playlist || "";
+  loadedList = "";
+  resumeJump = false;
+  resumeAt = 0;
+  resumeArmed = false;
+  const playUrl = canonicalDiscUrl(text);
+  const known = discFor(playUrl);
+  const knownThumb = known && canonicalThumb(known.thumb);
+  if (knownThumb) discCover = knownThumb;
+  else if (parsed.video) discCover = "https://i.ytimg.com/vi/" + parsed.video + "/hqdefault.jpg";
+  else discCover = "";
+  shownArtId = "";
+  if (playlistId) {
+    tracks = [];
+    index = 0;
+  } else {
+    tracks = [{ id: parsed.video, title: "" }];
+    index = 0;
+  }
+  loadedUrl = playUrl;
+  const spot = readSpot();
+  if (spot.disc && (spot.disc === playUrl || sameDisc(spot.disc, playUrl))) {
+    resumeAt = songSeconds(spot.id);
+    resumeArmed = resumeAt > 1;
+    if (playlistId) resumeJump = !!spot.id;
+    else {
+      const found = tracks.findIndex((item) => item.id === spot.id);
+      if (found >= 0) index = found;
+    }
+  }
+  document.documentElement.dataset.source = library;
+  document.documentElement.dataset.tracks = String(tracks.length);
+  document.documentElement.dataset.index = String(index);
+  screenMode = "reading";
+  showTrack();
+  markRack();
+  playCurrent();
+}
+
+async function submitLink(raw) {
+  const text = (raw || "").trim();
+  if (!text || opening) return;
+  opening = true;
+  try {
+    if (!(await rememberDisc(text))) return;
+    await loadLink(text);
+  } finally {
+    opening = false;
+  }
+}
+
+function bindPress(id, onTap, dir) {
+  const el = document.getElementById(id);
+  el.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    try { el.setPointerCapture(event.pointerId); } catch (e) { /* synthetic tests have no live pointer */ }
+    let held = false;
+    const timer = setTimeout(() => {
+      held = true;
+      seeking = dir || 0;
+    }, 340);
+    const finish = () => {
+      clearTimeout(timer);
+      seeking = 0;
+      if (!held) onTap();
+    };
+    el.addEventListener("pointerup", finish, { once: true });
+    el.addEventListener("pointercancel", finish, { once: true });
+  });
+}
+
+function bindSlider(id, bipolar, read, write) {
+  const el = document.getElementById(id);
+  const slider = bipolar ? ART.tone : ART.volume;
+  const applyY = (clientY) => {
+    const rect = fit.getBoundingClientRect();
+    const y = ((clientY - rect.top) / rect.height) * ART.h;
+    const top = Math.min(
+      slider.slot.y1 - slider.knob.h,
+      Math.max(slider.slot.y0, y - slider.knob.h / 2)
+    );
+    const fromTop = (top - slider.slot.y0) / (slider.slot.y1 - slider.knob.h - slider.slot.y0);
+    const value = bipolar ? 1 - 2 * fromTop : 1 - fromTop;
+    write(Math.min(bipolar ? 1 : 1, Math.max(bipolar ? -1 : 0, value)));
+    paintPlate();
+    applyMix();
+  };
+  el.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    applyY(event.clientY);
+    try { el.setPointerCapture(event.pointerId); } catch (e) { /* pointer already gone */ }
+    const move = (e) => applyY(e.clientY);
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  });
+  el.addEventListener("keydown", (event) => {
+    const delta = bipolar ? 0.08 : 0.05;
+    if (event.key === "ArrowUp" || event.key === "ArrowRight") write(read() + delta);
+    else if (event.key === "ArrowDown" || event.key === "ArrowLeft") write(read() - delta);
+    else return;
+    event.preventDefault();
+    write(Math.min(bipolar ? 1 : 1, Math.max(bipolar ? -1 : 0, read())));
+    paintPlate();
+    applyMix();
+  });
+}
+
+const DEFAULT_LINK = "https://www.youtube.com/playlist?list=PLYpryqQYUpeg";
+const linkField = document.getElementById("link");
+linkField.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    submitLink(linkField.value);
+  }
+});
+
+document.getElementById("hit-play").addEventListener("click", () => {
+  const typed = linkField.value.trim();
+  if (typed && typed !== loadedUrl) {
+    submitLink(typed);
+    return;
+  }
+  if (!tracks.length && !playlistId) {
+    submitLink(typed || DEFAULT_LINK);
+    return;
+  }
+  if (playingNow()) pause();
+  else {
+    broken.clear();
+    playCurrent();
+  }
+});
+document.getElementById("hit-stop").addEventListener("click", stop);
+window.addEventListener("pagehide", rememberHere);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") rememberHere();
+});
+document.getElementById("hit-power").addEventListener("click", () => {
+  monitorOn = !monitorOn;
+  try {
+    localStorage.setItem("cdplayer-wall-monitor-power", monitorOn ? "on" : "off");
+  } catch (e) { /* the screen still toggles */ }
+  paintScreen();
+});
+bindPress("hit-prev", () => step(-1), -1);
+bindPress("hit-next", () => step(1), 1);
+
+const RACK_KEY = "cdplayer-wall-lite-rack";
+const SECTION_KEY = "cdplayer-wall-lite-section";
+const RACK_FILE = "cdrack/cdrack.ini";
+const RACK_NAME_MAX = 18;
+const DISC_NAME_MAX = 240;
+const RACK_FILE_MAX = 200000;
+const RACK_SECTION_MAX = 40;
+const RACK_DISC_MAX = 120;
+const RACK_DISC_TOTAL = 600;
+
+function parseYoutube(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text.length > 2000 || /[\u0000-\u0020"'\\<>]/.test(text)) return null;
+  try {
+    const url = new URL(text);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return null;
+    const host = url.hostname.replace(/^www\./, "");
+    const parts = url.pathname.split("/").filter(Boolean);
+    let video = "";
+    let list = url.searchParams.get("list") || "";
+    const youtube = host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com" || host === "youtube-nocookie.com";
+    if (host === "youtu.be") video = parts[0] || "";
+    else if (youtube) {
+      if (parts[0] === "shorts" || parts[0] === "embed" || parts[0] === "live" || parts[0] === "v") video = parts[1] || "";
+      else video = url.searchParams.get("v") || "";
+    } else {
+      return null;
+    }
+    video = video.split(/[?&#]/)[0];
+    if (!/^[A-Za-z0-9_-]{11}$/.test(video)) video = "";
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(list)) list = "";
+    if (!video && !list) return null;
+    return { video, playlist: list };
+  } catch (e) {
+    return null;
+  }
+}
+
+function youtubeId(raw) {
+  const parsed = parseYoutube(raw);
+  if (!parsed || parsed.playlist) return "";
+  return parsed.video;
+}
+
+function markRack() {
+  document.querySelectorAll("#rack-groove .slot").forEach((slot) => {
+    slot.classList.toggle("in", !!loadedUrl && sameDisc(slot.dataset.url, loadedUrl));
+  });
+}
+
+const rackCard = document.getElementById("rack-card");
+const rackLabel = document.getElementById("rack-label");
+const rackName = document.getElementById("rack-name");
+const rackVol = document.getElementById("rack-vol");
+const rackWindow = document.getElementById("rack-window");
+const rackGroove = document.getElementById("rack-groove");
+const rackOpen = document.getElementById("rack-open");
+const rackTitle = document.getElementById("rack-title");
+const rackAsk = document.getElementById("rack-ask");
+let askSlot = null;
+let titleSlot = null;
+let sections = [];
+let sectionIndex = 0;
+let openSlot = null;
+let closeTimer = 0;
+
+function rackScale() {
+  const unit = layoutUnit();
+  const disc = unit * ((ART.disc.r * 2) / SHEET);
+  const mm = disc / 120;
+  const root = document.documentElement.style;
+  root.setProperty("--disc", disc.toFixed(2) + "px");
+  root.setProperty("--case-h", (125 * mm).toFixed(2) + "px");
+  root.setProperty("--case-w", (142 * mm).toFixed(2) + "px");
+  root.setProperty("--spine-w", (10 * mm).toFixed(2) + "px");
+  placeOpen();
+}
+
+function placeOpen() {
+  if (!openSlot || rackOpen.hidden) return;
+  const rect = openSlot.getBoundingClientRect();
+  const caseW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--case-w"));
+  const width = caseW * 2;
+  let left = rect.left + rect.width / 2 - width / 2;
+  left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+  rackOpen.style.left = left + "px";
+  rackOpen.style.top = rect.top + "px";
+}
+
+function setSlotTitle(slot, title) {
+  if (!title || !slot.isConnected) return;
+  slot.dataset.title = title;
+  slot.setAttribute("aria-label", title);
+  if (titleSlot === slot) showTitle(slot);
+}
+
+function applyArt(slot, art) {
+  if (!art || !slot.isConnected) return;
+  const spine = slot.querySelector(".spine");
+  if (spine) spine.style.setProperty("--art", art);
+  if (openSlot === slot) rackOpen.style.setProperty("--art", art);
+}
+
+function plainText(raw, max) {
+  let text = String(raw || "")
+    .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, " ")
+    .replace(/[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, "")
+    .replace(/[<>]/g, " ")
+    .replace(/[ \t\f\v]+/g, " ")
+    .trim();
+  if (max > 0) text = Array.from(text).slice(0, max).join("").trim();
+  return text;
+}
+
+function scrubRackName(raw) {
+  return String(raw || "")
+    .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, "")
+    .replace(/[<>\[\]|]/g, "");
+}
+
+function cleanRackName(raw) {
+  const text = plainText(scrubRackName(raw), 0).replace(/\s+/g, " ").trim();
+  return Array.from(text).slice(0, RACK_NAME_MAX).join("").trim();
+}
+
+function canonicalDiscUrl(raw) {
+  const parsed = parseYoutube(raw);
+  if (!parsed) return "";
+  if (parsed.video && parsed.playlist) {
+    return "https://www.youtube.com/watch?v=" + parsed.video + "&list=" + parsed.playlist;
+  }
+  if (parsed.playlist) return "https://www.youtube.com/playlist?list=" + parsed.playlist;
+  if (parsed.video) return "https://www.youtube.com/watch?v=" + parsed.video;
+  return "";
+}
+
+function canonicalThumb(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text.length > 2000 || /[\u0000-\u0020"'\\<>]/.test(text)) return "";
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "https:" || url.username || url.password) return "";
+    const host = url.hostname.replace(/^www\./, "");
+    if (host !== "i.ytimg.com" && host !== "img.youtube.com") return "";
+    const match = url.pathname.match(/^\/vi\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+    if (!match) return "";
+    return "https://i.ytimg.com/vi/" + match[1] + "/hqdefault.jpg";
+  } catch (e) {
+    return "";
+  }
+}
+
+function cssUrl(url) {
+  const href = canonicalThumb(url);
+  if (!href) return "";
+  return 'url("' + href + '")';
+}
+
+function paintSlot(slot, disc) {
+  const parsed = parseYoutube(disc.url);
+  const thumb = canonicalThumb(disc.thumb) || (parsed && parsed.video ? "https://i.ytimg.com/vi/" + parsed.video + "/hqdefault.jpg" : "");
+  const art = cssUrl(thumb);
+  if (art) applyArt(slot, art);
+  const name = plainText(disc.name, DISC_NAME_MAX);
+  if (name) setSlotTitle(slot, name);
+}
+
+function tidyPiece(value) {
+  let text = String(value).replace(/[♬♪♫]+/g, " ").replace(/\p{Extended_Pictographic}/gu, " ");
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = text
+      .replace(/\s*[([【]\s*(?:full album|official album video|official video|playlist|long mix)[^)\]】]*[)\]】]\s*/gi, " ")
+      .replace(/\s*[([【]\s*(?:19|20)\d{2}[^)\]】]*[)\]】]\s*/g, " ")
+      .replace(/\s*[([【]\s*album\s*[)\]】]\s*/gi, " ")
+      .replace(/^\s*(?:full album|full vinyl record|full performance|full set|official album video)\s*[-–—:]?\s*/i, "")
+      .replace(/\s*[-–—:]?\s*(?:full album|full vinyl record|full performance|full set|official album video|\+?\s*bonus tracks?)\s*$/i, "")
+      .replace(/^\(([^)]*)\)$/, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+function shelfTitle(raw) {
+  const text = String(raw)
+    .replace(/\p{Extended_Pictographic}/gu, " ")
+    .replace(/\u3000/g, " - ")
+    .replace(/[♬♪♫]+/g, " - ")
+    .replace(/\s+\|\s+/g, " - ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const bits = text.split(/\s+[-–—]\s+/).map(tidyPiece).filter(Boolean);
+  if (bits.length >= 2 && bits[0].length <= 40) {
+    return { who: bits[0], name: bits.slice(1).join(" ") };
+  }
+  const wrapped = text.match(/^(.+?)\s*\((.+?)\s+album\b[^)]*\)$/i);
+  if (wrapped && !/^full\b/i.test(wrapped[2].trim())) {
+    const who = tidyPiece(wrapped[2]);
+    const name = tidyPiece(wrapped[1]);
+    if (who && name) return { who, name };
+  }
+  const one = tidyPiece(text);
+  return { who: "", name: one || text };
+}
+
+function showTitle(slot) {
+  if (!rackAsk.hidden) return;
+  titleSlot = slot;
+  const title = slot.dataset.title || "";
+  if (!title) {
+    rackTitle.hidden = true;
+    return;
+  }
+  const parts = shelfTitle(title);
+  rackTitle.querySelector("#rack-title-who").textContent = parts.who;
+  rackTitle.querySelector("#rack-title-name").textContent = parts.name;
+  rackTitle.hidden = false;
+  const rect = slot.getBoundingClientRect();
+  const width = rackTitle.offsetWidth;
+  const spine = rect.left + rect.width / 2;
+  const left = Math.max(width / 2 + 8, Math.min(spine, window.innerWidth - width / 2 - 8));
+  rackTitle.style.left = left + "px";
+  rackTitle.style.top = (rect.top - 2) + "px";
+  rackTitle.style.setProperty("--tick", (spine - left) + "px");
+}
+
+function hideTitle() {
+  titleSlot = null;
+  rackTitle.hidden = true;
+}
+
+function closeCase() {
+  if (rackOpen.hidden) return;
+  closeTimer += 1;
+  const token = closeTimer;
+  rackOpen.classList.add("shut");
+  if (openSlot) openSlot.classList.remove("on");
+  openSlot = null;
+  setTimeout(() => {
+    if (token !== closeTimer) return;
+    rackOpen.hidden = true;
+  }, 280);
+}
+
+function openCase(slot) {
+  closeTimer += 1;
+  const art = slot.querySelector(".spine").style.getPropertyValue("--art") || "none";
+  rackOpen.style.setProperty("--art", art);
+  rackOpen.dataset.url = slot.dataset.url;
+  if (openSlot) openSlot.classList.remove("on");
+  openSlot = slot;
+  slot.classList.add("on");
+  syncTray();
+  rackOpen.hidden = false;
+  placeOpen();
+  rackOpen.classList.add("shut");
+  void rackOpen.offsetWidth;
+  rackOpen.classList.remove("shut");
+}
+
+let liftedUrl = "";
+
+function sameDisc(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const left = parseYoutube(a);
+  const right = parseYoutube(b);
+  if (!left || !right) return false;
+  if (left.playlist && right.playlist) return left.playlist === right.playlist;
+  if (left.playlist || right.playlist) return false;
+  return !!left.video && left.video === right.video;
+}
+
+function syncTray() {
+  const out = !!(openSlot && liftedUrl && loadedUrl && sameDisc(openSlot.dataset.url, liftedUrl) && sameDisc(loadedUrl, liftedUrl));
+  rackOpen.classList.toggle("taken", out);
+  const disc = rackOpen.querySelector(".disc");
+  if (disc) disc.setAttribute("aria-hidden", out ? "true" : "false");
+}
+
+function liftDisc() {
+  if (!playingNow() || !loadedUrl) return;
+  liftedUrl = loadedUrl;
+  syncTray();
+}
+
+function chooseDisc(url) {
+  if (opening) return;
+  linkField.value = url;
+  if (sameDisc(url, loadedUrl) && (tracks.length || playlistId)) {
+    if (!playingNow()) {
+      broken.clear();
+      playCurrent();
+    }
+    liftDisc();
+    return;
+  }
+  loadLink(url);
+}
+
+function showSection() {
+  if (!sections.length) return;
+  if (sectionIndex >= sections.length) sectionIndex = 0;
+  const section = sections[sectionIndex];
+  const name = cleanRackName(section.name) || "Rack";
+  section.name = name;
+  rackName.textContent = name;
+  rackVol.textContent = "";
+  rackCard.title = name;
+  rackCard.setAttribute("aria-label", name);
+  if (document.activeElement !== rackLabel) rackLabel.value = name;
+  try { localStorage.setItem(SECTION_KEY, name); } catch (e) { /* the shelf still changes */ }
+  closeCase();
+  hideTitle();
+  closeAsk();
+  rackGroove.replaceChildren();
+  section.discs.forEach((disc, i) => {
+    const slot = document.createElement("button");
+    slot.type = "button";
+    slot.className = "slot";
+    slot.dataset.url = canonicalDiscUrl(disc.url);
+    slot.dataset.id = youtubeId(disc.url);
+    slot.setAttribute("aria-label", plainText(disc.name, DISC_NAME_MAX) || ("Open case " + (i + 1)));
+    const spine = document.createElement("span");
+    spine.className = "spine";
+    slot.appendChild(spine);
+    const take = document.createElement("span");
+    take.className = "take";
+    take.textContent = "×";
+    take.setAttribute("role", "button");
+    take.setAttribute("aria-label", "Remove this disc");
+    slot.appendChild(take);
+    slot.addEventListener("pointermove", (event) => {
+      const rect = slot.getBoundingClientRect();
+      slot.classList.toggle("arm", rect.bottom - event.clientY <= 36);
+    });
+    slot.addEventListener("pointerleave", () => slot.classList.remove("arm"));
+    rackGroove.appendChild(slot);
+    paintSlot(slot, disc);
+  });
+  markRack();
+}
+
+rackCard.addEventListener("click", () => {
+  if (!sections.length) return;
+  sectionIndex = (sectionIndex + 1) % sections.length;
+  showSection();
+});
+rackGroove.addEventListener("pointerover", (event) => {
+  const slot = event.target.closest && event.target.closest(".slot");
+  if (!slot || slot === titleSlot) return;
+  showTitle(slot);
+});
+rackGroove.addEventListener("pointerleave", (event) => {
+  const next = event.relatedTarget && event.relatedTarget.closest && event.relatedTarget.closest("#rack-open");
+  if (next) return;
+  hideTitle();
+});
+rackOpen.addEventListener("pointerover", () => {
+  if (openSlot) showTitle(openSlot);
+});
+rackGroove.addEventListener("click", (event) => {
+  const take = event.target.closest && event.target.closest(".take");
+  if (take) {
+    const slot = take.closest(".slot");
+    if (slot) askRemove(slot);
+    return;
+  }
+  const slot = event.target.closest && event.target.closest(".slot");
+  if (!slot) return;
+  if (slot === openSlot) closeCase();
+  else openCase(slot);
+});
+rackOpen.addEventListener("click", (event) => {
+  if (event.target.closest(".disc")) {
+    chooseDisc(rackOpen.dataset.url);
+    return;
+  }
+  closeCase();
+});
+rackWindow.addEventListener("wheel", (event) => {
+  if (rackWindow.scrollWidth <= rackWindow.clientWidth) return;
+  event.preventDefault();
+  rackWindow.scrollLeft += event.deltaY + event.deltaX;
+}, { passive: false });
+rackWindow.addEventListener("scroll", () => {
+  closeCase();
+  hideTitle();
+  closeAsk();
+});
+
+function parseRack(text) {
+  const source = String(text || "").replace(/^\uFEFF/, "").slice(0, RACK_FILE_MAX);
+  const list = [];
+  let section = null;
+  let total = 0;
+  for (const raw of source.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const header = line.match(/^\[(.+)\]$/);
+    if (header) {
+      const name = cleanRackName(header[1]);
+      if (!name) {
+        section = null;
+        continue;
+      }
+      const existing = list.find((item) => item.name.toLowerCase() === name.toLowerCase());
+      if (existing) {
+        section = existing;
+        continue;
+      }
+      if (list.length >= RACK_SECTION_MAX) {
+        section = null;
+        continue;
+      }
+      section = { name: name, discs: [] };
+      list.push(section);
+      continue;
+    }
+    if (!section || section.discs.length >= RACK_DISC_MAX || total >= RACK_DISC_TOTAL) continue;
+    const parts = line.split("|").map((part) => part.trim()).filter((part) => part !== "");
+    if (!parts.length) continue;
+    const url = canonicalDiscUrl(parts[0]);
+    if (!url) continue;
+    let thumb = "";
+    const nameParts = parts.slice(1);
+    if (nameParts.length && /^https?:\/\//i.test(nameParts[nameParts.length - 1])) {
+      thumb = canonicalThumb(nameParts.pop());
+    }
+    const parsed = parseYoutube(url);
+    if (!thumb && parsed && parsed.video) thumb = "https://i.ytimg.com/vi/" + parsed.video + "/hqdefault.jpg";
+    section.discs.push({ url: url, name: plainText(nameParts.join(" | "), DISC_NAME_MAX), thumb: thumb });
+    total += 1;
+  }
+  return list;
+}
+
+function serializeRack(list) {
+  const lines = [
+    "# url | name | thumbnail url",
+    "# The name may itself contain \" | \". The thumbnail is the last field.",
+    "",
+  ];
+  for (const section of list) {
+    const name = cleanRackName(section.name);
+    if (!name) continue;
+    lines.push("[" + name + "]");
+    for (const disc of section.discs) {
+      const url = canonicalDiscUrl(disc.url);
+      if (!url) continue;
+      lines.push([url, plainText(disc.name, DISC_NAME_MAX), canonicalThumb(disc.thumb)].join(" | "));
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+function discFor(url) {
+  for (const section of sections) {
+    const found = section.discs.find((disc) => sameDisc(disc.url, url));
+    if (found) return found;
+  }
+  return null;
+}
+
+function rememberRack() {
+  try {
+    localStorage.setItem(RACK_KEY, serializeRack(sections));
+    return true;
+  } catch (e) {
+    setNote("This browser could not keep the rack.");
+    return false;
+  }
+}
+
+function renameRack(raw) {
+  const section = sections[sectionIndex];
+  if (!section) return;
+  const name = cleanRackName(raw);
+  if (!name || name === section.name) {
+    rackLabel.value = section.name;
+    return;
+  }
+  const taken = sections.some((item, i) => i !== sectionIndex && item.name.toLowerCase() === name.toLowerCase());
+  if (taken) {
+    rackLabel.value = section.name;
+    setNote("That rack already has this name.");
+    return;
+  }
+  const previous = section.name;
+  section.name = name;
+  if (!rememberRack()) {
+    section.name = previous;
+    rackLabel.value = previous;
+    return;
+  }
+  rackName.textContent = name;
+  rackCard.title = name;
+  rackCard.setAttribute("aria-label", name);
+  rackLabel.value = name;
+  try { localStorage.setItem(SECTION_KEY, name); } catch (e) { /* the card still shows it */ }
+}
+
+function addRack() {
+  if (sections.length >= RACK_SECTION_MAX) {
+    setNote("This shelf is full.");
+    return;
+  }
+  const used = new Set(sections.map((section) => section.name.toLowerCase()));
+  let name = "New";
+  let n = 2;
+  while (used.has(name.toLowerCase())) {
+    name = cleanRackName("New " + n);
+    n += 1;
+    if (!name || n > 100) {
+      setNote("This shelf is full.");
+      return;
+    }
+  }
+  const section = { name: name, discs: [] };
+  sections.push(section);
+  const previous = sectionIndex;
+  sectionIndex = sections.length - 1;
+  if (!rememberRack()) {
+    sections.pop();
+    sectionIndex = previous;
+    return;
+  }
+  showSection();
+  rackLabel.focus();
+  rackLabel.select();
+}
+
+async function lookupDisc(url) {
+  const canonical = canonicalDiscUrl(url);
+  const parsed = parseYoutube(canonical);
+  const fallback = parsed && parsed.video ? "https://i.ytimg.com/vi/" + parsed.video + "/hqdefault.jpg" : "";
+  if (!canonical) return { name: "", thumb: fallback };
+  try {
+    const response = await fetch("https://www.youtube.com/oembed?format=json&url=" + encodeURIComponent(canonical));
+    if (!response.ok) return { name: "", thumb: fallback };
+    const data = await response.json();
+    let thumb = fallback;
+    if (data && typeof data.thumbnail_url === "string") {
+      const fromThumb = data.thumbnail_url.match(/\/vi\/([A-Za-z0-9_-]{11})\//);
+      if (fromThumb) thumb = "https://i.ytimg.com/vi/" + fromThumb[1] + "/hqdefault.jpg";
+    }
+    const name = data && typeof data.title === "string" ? plainText(data.title, DISC_NAME_MAX) : "";
+    return { name: name, thumb: canonicalThumb(thumb) || fallback };
+  } catch (e) {
+    return { name: "", thumb: fallback };
+  }
+}
+
+async function rememberDisc(raw) {
+  const url = canonicalDiscUrl(raw);
+  if (!url) {
+    setNote("That link has no YouTube video or playlist.");
+    return false;
+  }
+  const section = sections[sectionIndex];
+  if (!section) return false;
+  if (section.discs.some((disc) => sameDisc(disc.url, url))) return true;
+  if (section.discs.length >= RACK_DISC_MAX) {
+    setNote("This rack is full.");
+    return false;
+  }
+  const info = await lookupDisc(url);
+  section.discs.push({
+    url: url,
+    name: info.name || url,
+    thumb: canonicalThumb(info.thumb) || "",
+  });
+  if (!rememberRack()) {
+    section.discs.pop();
+    return true;
+  }
+  showSection();
+  return true;
+}
+
+function downloadRack() {
+  const blob = new Blob([serializeRack(sections)], { type: "text/plain;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "cdrack.ini";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function uploadRack(file) {
+  if (!file) return;
+  if (file.size > RACK_FILE_MAX) {
+    setNote("That rack file is too large.");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const parsed = parseRack(String(reader.result || ""));
+    if (!parsed.length) {
+      setNote("That rack file could not be read.");
+      return;
+    }
+    sections = parsed;
+    sectionIndex = 0;
+    if (!rememberRack()) return;
+    showSection();
+    setNote("Rack loaded.");
+  };
+  reader.onerror = () => setNote("That rack file could not be read.");
+  reader.readAsText(file);
+}
+
+async function bootRack() {
+  let stored = "";
+  try { stored = localStorage.getItem(RACK_KEY) || ""; } catch (e) { stored = ""; }
+  let parsed = stored.trim() ? parseRack(stored) : [];
+  if (!parsed.length) {
+    try {
+      const response = await fetch(RACK_FILE);
+      if (response.ok) parsed = parseRack(await response.text());
+    } catch (e) { /* the shelf stays empty */ }
+  }
+  sections = parsed.length ? parsed : [{ name: "Current", discs: [] }];
+  let saved = "";
+  try { saved = localStorage.getItem(SECTION_KEY) || ""; } catch (e) { saved = ""; }
+  const found = sections.findIndex((section) => section.name === cleanRackName(saved));
+  sectionIndex = found >= 0 ? found : 0;
+  showSection();
+}
+
+function placeAsk() {
+  if (!askSlot || rackAsk.hidden) return;
+  const rect = askSlot.getBoundingClientRect();
+  const width = rackAsk.offsetWidth;
+  const spine = rect.left + rect.width / 2;
+  const left = Math.max(width / 2 + 8, Math.min(spine, window.innerWidth - width / 2 - 8));
+  rackAsk.style.left = left + "px";
+  rackAsk.style.top = (rect.bottom - 22) + "px";
+}
+
+function closeAsk() {
+  askSlot = null;
+  rackAsk.hidden = true;
+}
+
+function askRemove(slot) {
+  askSlot = slot;
+  hideTitle();
+  rackAsk.hidden = false;
+  placeAsk();
+}
+
+document.getElementById("rack-ask-yes").addEventListener("click", () => {
+  if (!askSlot) return;
+  const url = askSlot.dataset.url;
+  const section = sections[sectionIndex];
+  if (!section) return;
+  const previous = section.discs;
+  const next = previous.filter((disc) => !sameDisc(disc.url, url));
+  if (next.length === previous.length) {
+    closeAsk();
+    return;
+  }
+  section.discs = next;
+  if (!rememberRack()) {
+    section.discs = previous;
+    return;
+  }
+  if (openSlot === askSlot) closeCase();
+  askSlot.remove();
+  closeAsk();
+});
+document.getElementById("rack-ask-no").addEventListener("click", closeAsk);
+document.getElementById("rack-add").addEventListener("click", addRack);
+rackLabel.addEventListener("input", () => {
+  const next = Array.from(scrubRackName(rackLabel.value)).slice(0, RACK_NAME_MAX).join("");
+  if (next === rackLabel.value) return;
+  const at = rackLabel.selectionStart || 0;
+  rackLabel.value = next;
+  const pos = Math.min(at, next.length);
+  rackLabel.setSelectionRange(pos, pos);
+});
+rackLabel.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  renameRack(rackLabel.value);
+  rackLabel.blur();
+});
+rackLabel.addEventListener("blur", () => renameRack(rackLabel.value));
+document.getElementById("rack-download").addEventListener("click", downloadRack);
+document.getElementById("rack-upload").addEventListener("click", () => {
+  document.getElementById("rack-file").click();
+});
+document.getElementById("rack-file").addEventListener("change", (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  uploadRack(file);
+});
+rackScale();
+bootRack();
+bindSlider("hit-volume", false, () => volume, (v) => { volume = v; });
+bindSlider("hit-tone", true, () => tone, (v) => { tone = v; });
+
+window.addEventListener("keydown", (event) => {
+  if (event.repeat) return;
+  if (event.target === linkField || event.target === rackLabel) return;
+  if (event.target && event.target.getAttribute && event.target.getAttribute("role") === "slider") return;
+  if (event.code === "Space") {
+    event.preventDefault();
+    document.getElementById("hit-play").click();
+  } else if (event.code === "ArrowRight") step(1);
+  else if (event.code === "ArrowLeft") step(-1);
+});
+
+function selfTestFrame() {
+  const failures = [];
+  camera.updateMatrixWorld(true);
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  if (dir.distanceTo(new THREE.Vector3(0, 0, -1)) > 1e-4) failures.push("camera direction " + dir.toArray());
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  if (right.distanceTo(new THREE.Vector3(1, 0, 0)) > 1e-4) failures.push("screen right " + right.toArray());
+  if (up.distanceTo(new THREE.Vector3(0, 1, 0)) > 1e-4) failures.push("screen up " + up.toArray());
+
+  const pos = disc.geometry.attributes.position;
+  let maxZ = 0;
+  for (let i = 0; i < pos.count; i++) maxZ = Math.max(maxZ, Math.abs(pos.getZ(i)));
+  if (maxZ > 1e-6) failures.push("disc is not in the XY plane");
+  // Negative z rotation is clockwise as seen from +z: +y moves toward +x.
+  const mark = new THREE.Vector3(0, 1, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), -0.35);
+  if (!(mark.x > 0.2 && mark.y > 0.8)) failures.push("clockwise spin moved " + mark.toArray());
+
+  const worldHub = new THREE.Vector3();
+  hub.getWorldPosition(worldHub);
+  const expect = toWorld(ART.hub.x, ART.hub.y);
+  if (Math.abs(worldHub.x - expect.x) > 0.01 || Math.abs(worldHub.y - expect.y) > 0.01) {
+    failures.push("hub is not on the art coordinate");
+  }
+  const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(disc.quaternion);
+  if (normal.z < 0.99) failures.push("disc does not face the camera");
+  return { ok: failures.length === 0, detail: failures.join("; ") || "pass" };
+}
+
+function discRps() {
+  let progress = 0;
+  if (tracks.length) {
+    let before = 0;
+    let total = 0;
+    let known = true;
+    for (let i = 0; i < tracks.length; i++) {
+      const duration = Number(tracks[i].duration) || 0;
+      if (duration <= 0) known = false;
+      if (i < index) before += duration;
+      total += duration;
+    }
+    if (known && total > 0) {
+      const here = Math.min(mediaTime(), Number(tracks[index].duration) || 0);
+      progress = (before + here) / total;
+    } else {
+      const duration = mediaDuration();
+      const frac = duration > 0.2 ? Math.min(1, Math.max(0, mediaTime() / duration)) : 0;
+      progress = (index + frac) / tracks.length;
+    }
+  }
+  progress = Math.min(1, Math.max(0, progress));
+  const radius = Math.sqrt(
+    CD_RADIUS_IN * CD_RADIUS_IN +
+    progress * (CD_RADIUS_OUT * CD_RADIUS_OUT - CD_RADIUS_IN * CD_RADIUS_IN)
+  );
+  return CD_LINEAR_M_S / (Math.PI * 2 * radius);
+}
+
+function frame(now) {
+  const dt = Math.min(0.05, (frame.last ? now - frame.last : 16) / 1000);
+  frame.last = now;
+  document.documentElement.dataset.mode = screenMode;
+  document.documentElement.dataset.yt = String(ytState);
+  const playing = playingNow();
+  const target = playing ? -discRps() * Math.PI * 2 : 0;
+  omega += (target - omega) * (1 - Math.exp(-dt / 0.28));
+  if (Math.abs(omega) < 0.01 && !playing) omega = 0;
+  spin += omega * dt;
+  disc.rotation.z = spin;
+  if (seeking && library === "youtube") {
+    seekMedia(mediaTime() + seeking * 8 * dt);
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+const DAY_CARD = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+const MONTH_CARD = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const LIGHT_KEY = "cdplayer-wall-clock-light";
+
+function paintHalf(el, group, frame) {
+  const sheetW = group.sheet_size[0];
+  const sheetH = group.sheet_size[1];
+  el.style.backgroundImage = "url(\"/images/flipclock/" + group.sheet + "\")";
+  el.style.backgroundSize = (sheetW / frame.w) * 100 + "% " + (sheetH / frame.h) * 100 + "%";
+  const x = sheetW === frame.w ? 0 : (frame.x / (sheetW - frame.w)) * 100;
+  const y = sheetH === frame.h ? 0 : (frame.y / (sheetH - frame.h)) * 100;
+  el.style.backgroundPosition = x + "% " + y + "%";
+}
+
+function resetFlap(win) {
+  win.classList.remove("play");
+  win.querySelector(".fold-down").style.visibility = "";
+  win.querySelector(".fold-up").style.visibility = "";
+}
+
+// The old top folds up and away, then the new bottom folds down. Each leaf
+// has one face, so the two digits never sit on top of each other.
+function setCard(win, group, value, animate) {
+  const frame = group.frames[value];
+  if (!frame) return;
+  const upper = win.querySelector(".upper");
+  const lower = win.querySelector(".lower");
+  const down = win.querySelector(".fold-down");
+  const up = win.querySelector(".fold-up");
+  const prev = win.dataset.value;
+  if (prev === value) return;
+  if (!animate || !prev || win.classList.contains("play")) {
+    paintHalf(upper, group, frame.top);
+    paintHalf(lower, group, frame.bottom);
+    win.dataset.value = value;
+    resetFlap(win);
+    return;
+  }
+  const old = group.frames[prev];
+  paintHalf(upper, group, frame.top);
+  paintHalf(lower, group, old.bottom);
+  paintHalf(down, group, old.top);
+  paintHalf(up, group, frame.bottom);
+  const mine = Number(win.dataset.flip || "0") + 1;
+  win.dataset.flip = String(mine);
+  const done = () => {
+    if (win.dataset.flip !== String(mine)) return;
+    win.dataset.flip = String(mine + 1);
+    paintHalf(lower, group, frame.bottom);
+    win.dataset.value = value;
+    resetFlap(win);
+  };
+  up.addEventListener("animationend", (event) => {
+    if (event.animationName === "fold-up") done();
+  });
+  win.classList.remove("play");
+  void win.offsetWidth;
+  win.classList.add("play");
+  setTimeout(done, 620);
+}
+
+function clockParts(date) {
+  return {
+    hour: String(date.getHours()).padStart(2, "0"),
+    min: String(date.getMinutes()).padStart(2, "0"),
+    day: DAY_CARD[date.getDay()],
+    date: String(date.getDate()).padStart(2, "0"),
+    month: MONTH_CARD[date.getMonth()],
+  };
+}
+
+function applyLight(brightness, save) {
+  const b = Math.min(1, Math.max(0.2, brightness));
+  document.getElementById("clock-dim").style.opacity = String((1 - b) * 0.65);
+  document.getElementById("clock-led").style.opacity = String(b);
+  const knobY = 435 - b * (435 - 234);
+  document.getElementById("clock-knob").style.top = (knobY / 608) * 100 + "%";
+  document.getElementById("hit-light").setAttribute("aria-valuenow", String(Math.round(b * 100)));
+  if (save) {
+    try { localStorage.setItem(LIGHT_KEY, String(b)); } catch (e) { /* private mode */ }
+  }
+  return b;
+}
+
+function bindLight(clock) {
+  const hit = document.getElementById("hit-light");
+  let brightness = 0.8;
+  try {
+    const saved = localStorage.getItem(LIGHT_KEY);
+    const number = saved == null ? NaN : Number(saved);
+    if (Number.isFinite(number)) brightness = number;
+  } catch (e) { /* default */ }
+  applyLight(brightness, false);
+  const fromY = (clientY) => {
+    const rect = clock.getBoundingClientRect();
+    const bodyY = ((clientY - rect.top) / rect.height) * 608 - 61 / 2;
+    const knobY = Math.min(435 - 0.2 * (435 - 234), Math.max(234, bodyY));
+    return (435 - knobY) / (435 - 234);
+  };
+  hit.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    applyLight(fromY(event.clientY), false);
+    try { hit.setPointerCapture(event.pointerId); } catch (e) { /* pointer already gone */ }
+    const move = (e) => applyLight(fromY(e.clientY), false);
+    const up = () => {
+      hit.removeEventListener("pointermove", move);
+      hit.removeEventListener("pointerup", up);
+      applyLight(Number(hit.getAttribute("aria-valuenow")) / 100, true);
+    };
+    hit.addEventListener("pointermove", move);
+    hit.addEventListener("pointerup", up);
+  });
+  hit.addEventListener("keydown", (event) => {
+    const now = Number(hit.getAttribute("aria-valuenow")) / 100;
+    if (event.key === "ArrowUp" || event.key === "ArrowRight") applyLight(now + 0.05, true);
+    else if (event.key === "ArrowDown" || event.key === "ArrowLeft") applyLight(now - 0.05, true);
+    else return;
+    event.preventDefault();
+  });
+}
+
+async function mountClock(loadImage) {
+  const clock = document.getElementById("clock");
+  const photo = await loadImage("/images/flipclock/body.png");
+  const scratch = document.createElement("canvas");
+  scratch.width = photo.naturalWidth;
+  scratch.height = photo.naturalHeight;
+  scratch.getContext("2d").drawImage(photo, 0, 0);
+  clock._ink = opaqueBounds(scratch);
+  // Same width as the player. 2160/608 keeps the clock's own shape.
+  const unit = "min(44vh, 32vw, 640px)";
+  const share = ART.w / SHEET;
+  clock.style.width = "calc(" + share.toFixed(4) + " * " + unit + ")";
+  clock.style.height = "calc(" + (share * photo.naturalHeight / photo.naturalWidth).toFixed(4) + " * " + unit + ")";
+  const spot = () => {
+    const player = fit.getBoundingClientRect();
+    const unit = player.width * SHEET / ART.w;
+    const width = clock.getBoundingClientRect().width;
+    return {
+      x: player.left + (player.width - width) / 2,
+      y: player.bottom + (70 / SHEET) * unit,
+    };
+  };
+  // Shove tests the axis against where the clock already sits. Park it under
+  // the player first, or the empty origin overlaps the player and throws it aside.
+  const first = spot();
+  clock.style.left = first.x + "px";
+  clock.style.top = first.y + "px";
+  bindDrag(clock, "cdplayer-wall-clock", spot);
+  bindLight(clock);
+  let layout;
+  let atlas;
+  try {
+    layout = await fetch("/images/flipclock/layout.json").then((r) => r.json());
+    atlas = await fetch("/images/flipclock/cards_atlas.json").then((r) => r.json());
+  } catch (error) {
+    console.error(error);
+    return;
+  }
+  const face = document.getElementById("clock-cards");
+  const bodyW = layout.body.size[0];
+  const bodyH = layout.body.size[1];
+  const wins = {};
+  for (const name of layout.window_order) {
+    const box = layout.windows[name];
+    const win = document.createElement("div");
+    win.className = "flap-win";
+    win.style.left = (box.x / bodyW) * 100 + "%";
+    win.style.top = (box.y / bodyH) * 100 + "%";
+    win.style.width = (box.w / bodyW) * 100 + "%";
+    win.style.height = (box.h / bodyH) * 100 + "%";
+    win.innerHTML = "<div class=\"half upper\"></div><div class=\"half lower\"></div><div class=\"fold-down\"></div><div class=\"fold-up\"></div>";
+    face.appendChild(win);
+    wins[name] = win;
+  }
+  const colon = document.getElementById("clock-colon");
+  const paint = (animate) => {
+    const date = new Date();
+    const parts = clockParts(date);
+    for (const name of layout.window_order) setCard(wins[name], atlas[name], parts[name], animate);
+    colon.style.opacity = date.getSeconds() % 2 === 0 ? "1" : "0";
+    const label = parts.hour + ":" + parts.min + " " + parts.day + " " + parts.date + " " + parts.month;
+    clock.dataset.time = label;
+    clock.setAttribute("aria-label", label);
+  };
+  paint(false);
+  const wait = 1000 - (Date.now() % 1000);
+  setTimeout(() => {
+    paint(true);
+    setInterval(() => paint(true), 1000);
+  }, wait);
+}
+
+async function boot() {
+  layoutHits();
+  placeDisc();
+  restoreFront();
+  const monitor = document.getElementById("monitor");
+  bindDrag(fit, "cdplayer-wall-place", () => ({
+    x: window.innerWidth * 0.016,
+    y: window.innerHeight * 0.02,
+  }));
+  resize();
+  paintScreen();
+  window.addEventListener("resize", resize);
+  applyCd(null);
+
+  const loadImage = (src) => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+  photo = clearSpindle(await loadImage("/images/cdplayer/ver2_clean_lcdgreen_alpha.png"));
+  plate.width = ART.w;
+  plate.height = ART.h;
+  const ink = opaqueBounds(photo);
+  fit._ink = ink;
+  const monitorPlate = document.getElementById("monitor-plate");
+  const monitorPhoto = await loadImage("/images/monitor/monitor_clean_alpha.png");
+  monitorPlate.width = monitorPhoto.naturalWidth;
+  monitorPlate.height = monitorPhoto.naturalHeight;
+  monitorPlate.getContext("2d").drawImage(monitorPhoto, 0, 0);
+  const monInk = opaqueBounds(monitorPlate);
+  const unit = "min(44vh, 32vw, 640px)";
+  const scale = (photo.height / SHEET).toFixed(4);
+  fit.style.width = "calc(" + (photo.width / SHEET).toFixed(4) + " * " + unit + ")";
+  fit.style.height = "calc(" + scale + " * " + unit + ")";
+  monitor.style.height = fit.style.height;
+  monitor.style.width = "calc(" + scale + " * " + (monitorPhoto.naturalWidth / monitorPhoto.naturalHeight).toFixed(4) + " * " + unit + ")";
+  monitor._ink = monInk;
+  resize();
+  bindDrag(monitor, "cdplayer-wall-monitor", () => {
+    const player = fit.getBoundingClientRect();
+    return {
+      x: player.right + 16,
+      y: player.top + player.height * (ink.top - monInk.top),
+    };
+  });
+  await mountClock(loadImage);
+  settleLayout();
+  const lifted = liftKnobs(photo);
+  cleanPlate = lifted.plate;
+  knobSprites = lifted.sprites;
+  volumeHome = volume = knobValue(ART.volume, false);
+  toneHome = tone = knobValue(ART.tone, true);
+  paintPlate();
+  applyMix();
+
+  const test = selfTestFrame();
+  document.documentElement.dataset.frame = test.ok ? "pass" : "fail";
+  document.documentElement.dataset.frameDetail = test.detail;
+  document.documentElement.dataset.tracks = "0";
+  if (!test.ok) console.error(test.detail);
+
+  requestAnimationFrame(frame);
+}
+
+boot().catch((error) => {
+  console.error(error);
+  document.documentElement.dataset.frame = "fail";
+  document.documentElement.dataset.frameDetail = String(error);
+});

@@ -1,0 +1,195 @@
+{
+ "body": {
+  "file": "body.png",
+  "size": [
+   2160,
+   608
+  ],
+  "note": "tight crop, transparent corners, no shadow baked in"
+ },
+ "shadow": {
+  "file": "shadow.png",
+  "size": [
+   2560,
+   1128
+  ],
+  "offset_in_shadow_png": [
+   200,
+   296
+  ],
+  "place_at_body_xy_minus": [
+   200,
+   296
+  ],
+  "note": "draw shadow.png at (body_x-200, body_y-296) in body px; same as app CSS drop-shadow(0 22px 28px rgba(36,18,8,.42))"
+ },
+ "windows": {
+  "hour": {
+   "x": 193,
+   "y": 106,
+   "w": 289,
+   "h": 336
+  },
+  "min": {
+   "x": 534,
+   "y": 106,
+   "w": 289,
+   "h": 336
+  },
+  "day": {
+   "x": 929,
+   "y": 154,
+   "w": 289,
+   "h": 240
+  },
+  "date": {
+   "x": 1258,
+   "y": 154,
+   "w": 228,
+   "h": 240
+  },
+  "month": {
+   "x": 1526,
+   "y": 154,
+   "w": 289,
+   "h": 240
+  }
+ },
+ "window_order": [
+  "hour",
+  "min",
+  "day",
+  "date",
+  "month"
+ ],
+ "seam_y_in_window": {
+  "hour": 168,
+  "min": 168,
+  "day": 120,
+  "date": 120,
+  "month": 120
+ },
+ "labels": {
+  "note": "labels are baked into body.png"
+ },
+ "colon": {
+  "file": "colon.png",
+  "x": 495,
+  "y": 227,
+  "w": 27,
+  "h": 94,
+  "note": "separate sprite so it can blink; not baked in body"
+ },
+ "panel": {
+  "x": 76,
+  "y": 61,
+  "w": 1856,
+  "h": 487
+ },
+ "dim_mask": {
+  "file": "dim_mask.png",
+  "size": [
+   2160,
+   608
+  ],
+  "note": "black, panel-shaped, body-sized; set opacity to dim"
+ },
+ "led": {
+  "center": [
+   2025,
+   138
+  ],
+  "radius": 17,
+  "glow_file": "led_on.png",
+  "glow_size": [
+   192,
+   192
+  ],
+  "glow_top_left": [
+   1929,
+   42
+  ],
+  "note": "body.png has LED OFF; overlay led_on.png with opacity = brightness"
+ },
+ "slider": {
+  "track": {
+   "x": 2005,
+   "y": 228,
+   "w": 43,
+   "h": 274
+  },
+  "knob_file": "slider_knob.png",
+  "knob_size": [
+   67,
+   61
+  ],
+  "knob_x": 1993,
+  "knob_y_top_max_brightness": 234,
+  "knob_y_bottom_min_brightness": 435,
+  "travel_px": 201,
+  "hit_rect": {
+   "x": 1983,
+   "y": 218,
+   "w": 87,
+   "h": 294
+  },
+  "note": "knob top-left y; brightness b = (knob_y_min - y)/(knob_y_min - knob_y_max). Label LIGHT is baked in body."
+ },
+ "brightness_note": "b in 0.2..1.0 (default 0.8). Cards+panel: dim_mask opacity = (1-b)*0.65 over cards, OR CSS filter brightness(0.35+0.65*b) on the cards wrapper. LED glow opacity = b. Body/cream stays unchanged.",
+ "placement_ver2_space": {
+  "note": "ver2.jpg px (1408x1408; fit element = 1 unit). Suggested: centred under the CD player, 70px below its ink bottom",
+  "body_scale_to_ver2": 0.5,
+  "x": 168.0,
+  "y": 1403,
+  "w": 1080.0,
+  "h": 304.0,
+  "css_in_units": {
+   "left": 0.11931818181818182,
+   "top": 0.9964488636363636,
+   "width": 0.7670454545454546,
+   "height": 0.2159090909090909,
+   "unit": "min(44vh, 32vw, 640px)"
+  },
+  "player_ink_box_ver2": {
+   "x0": 100,
+   "x1": 1316,
+   "y0": 72,
+   "y1": 1333
+  },
+  "monitor_scale_ver2": 2.468,
+  "monitor_ink_box_in_monitor_jpg": [
+   184,
+   98,
+   1095,
+   605
+  ]
+ },
+ "fonts": "Bahnschrift (wght 700, wdth 75 for cards; wght 500 for labels)",
+ "colors": {
+  "cream": [
+   232,
+   226,
+   212
+  ],
+  "sage_card": [
+   178,
+   190,
+   166
+  ],
+  "sage_panel": [
+   150,
+   163,
+   140
+  ],
+  "card_text": [
+   52,
+   50,
+   46
+  ],
+  "label": [
+   120,
+   116,
+   108
+  ]
+ }
+}
