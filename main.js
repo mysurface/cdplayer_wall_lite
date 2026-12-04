@@ -93,6 +93,8 @@ let broken = new Set();
 let shownArtId = "";
 let discCover = "";
 let playlistId = "";
+// Chapter starts for the single video now on the spindle. Empty for a playlist.
+let chapters = [];
 let loadedList = "";
 let resumeJump = false;
 let playlistFails = 0;
@@ -1279,9 +1281,19 @@ function stop() {
   screenMode = "still";
 }
 
+function chapterAt(now) {
+  let at = -1;
+  for (let i = 0; i < chapters.length; i += 1) {
+    if (chapters[i].t <= now + 0.35) at = i;
+  }
+  return at;
+}
+
 function step(dir) {
-  if (!tracks.length) {
-    if (playlistId && ytPlayer) {
+  // A playlist disc changes song. A single video stays on that video:
+  // stored chapter times when the rack has them, otherwise 10 seconds.
+  if (playlistId) {
+    if (ytPlayer) {
       try {
         if (dir < 0 && typeof ytPlayer.previousVideo === "function") ytPlayer.previousVideo();
         else if (typeof ytPlayer.nextVideo === "function") ytPlayer.nextVideo();
@@ -1289,22 +1301,19 @@ function step(dir) {
     }
     return;
   }
-  broken.clear();
-  if (dir < 0 && mediaTime() > 2) {
-    storeSpot(0);
-    seekMedia(0);
+  if (chapters.length >= 2) {
+    const now = mediaTime();
+    const at = chapterAt(now);
+    if (dir > 0) {
+      if (at + 1 < chapters.length) seekMedia(chapters[at + 1].t);
+      return;
+    }
+    if (at < 0) return;
+    if (now - chapters[at].t > 2) seekMedia(chapters[at].t);
+    else if (at > 0) seekMedia(chapters[at - 1].t);
     return;
   }
-  if (!holdStill) {
-    const at = placeToSave();
-    if (at >= 1) storeSpot(at);
-  }
-  const keep = ytState === 0 || ytState === 1 || ytState === 3;
-  index = (index + dir + tracks.length) % tracks.length;
-  document.documentElement.dataset.index = String(index);
-  showTrack();
-  if (keep) playCurrent();
-  else cueCurrent();
+  seekMedia(mediaTime() + dir * 10);
 }
 
 function playingNow() {
@@ -1334,6 +1343,7 @@ async function loadLink(raw) {
   resumeArmed = false;
   const playUrl = canonicalDiscUrl(text);
   const known = discFor(playUrl);
+  chapters = !playlistId && known && Array.isArray(known.chapters) ? known.chapters : [];
   const knownThumb = known && canonicalThumb(known.thumb);
   if (knownThumb) discCover = knownThumb;
   else if (parsed.video) discCover = "https://i.ytimg.com/vi/" + parsed.video + "/hqdefault.jpg";
@@ -1489,6 +1499,7 @@ const RACK_FILE_MAX = 200000;
 const RACK_SECTION_MAX = 40;
 const RACK_DISC_MAX = 120;
 const RACK_DISC_TOTAL = 600;
+const CHAPTER_MAX = 40;
 
 function parseYoutube(raw) {
   const text = String(raw || "").trim();
@@ -1873,6 +1884,58 @@ rackWindow.addEventListener("scroll", () => {
   closeAsk();
 });
 
+function parseChapters(field) {
+  const text = String(field || "").trim();
+  if (!text || text.length > 4000) return [];
+  const bits = text.split(";").map((bit) => bit.trim()).filter((bit) => bit !== "");
+  if (bits.length < 2 || bits.length > CHAPTER_MAX) return [];
+  const out = [];
+  let last = -1;
+  for (const bit of bits) {
+    const match = bit.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?(?:\s+(.+))?$/);
+    if (!match) return [];
+    const head = Number(match[1]);
+    const mid = Number(match[2]);
+    const tail = match[3] == null ? null : Number(match[3]);
+    let seconds = 0;
+    if (tail == null) {
+      if (mid >= 60) return [];
+      seconds = head * 60 + mid;
+    } else {
+      if (mid >= 60 || tail >= 60) return [];
+      seconds = head * 3600 + mid * 60 + tail;
+    }
+    if (seconds > 48 * 3600 || seconds <= last) return [];
+    out.push({ t: seconds, title: plainText(String(match[4] || "").replace(/[|;]/g, " "), 80) });
+    last = seconds;
+  }
+  return out;
+}
+
+function formatStamp(total) {
+  const seconds = Math.max(0, Math.floor(total));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const secs = seconds % 60;
+  const pad = (value) => (value < 10 ? "0" : "") + value;
+  if (hours > 0) return hours + ":" + pad(minutes) + ":" + pad(secs);
+  return minutes + ":" + pad(secs);
+}
+
+function formatChapters(list) {
+  if (!Array.isArray(list) || list.length < 2) return "";
+  const parts = [];
+  for (const item of list) {
+    if (!item || !Number.isFinite(item.t)) return "";
+    const title = plainText(String(item.title || "").replace(/[|;]/g, " "), 80);
+    parts.push(title ? formatStamp(item.t) + " " + title : formatStamp(item.t));
+    if (parts.length >= CHAPTER_MAX) break;
+  }
+  if (parts.length < 2) return "";
+  const field = parts.join("; ");
+  return parseChapters(field).length === parts.length ? field : "";
+}
+
 function parseRack(text) {
   const source = String(text || "").replace(/^\uFEFF/, "").slice(0, RACK_FILE_MAX);
   const list = [];
@@ -1902,10 +1965,20 @@ function parseRack(text) {
       continue;
     }
     if (!section || section.discs.length >= RACK_DISC_MAX || total >= RACK_DISC_TOTAL) continue;
+    // The chapter list is optional and last, and it does not start with http.
+    // Pop it before the thumbnail so a name can still contain " | ".
     const parts = line.split("|").map((part) => part.trim()).filter((part) => part !== "");
     if (!parts.length) continue;
     const url = canonicalDiscUrl(parts[0]);
     if (!url) continue;
+    let chapterList = [];
+    if (parts.length > 1) {
+      const parsedChapters = parseChapters(parts[parts.length - 1]);
+      if (parsedChapters.length >= 2) {
+        chapterList = parsedChapters;
+        parts.pop();
+      }
+    }
     let thumb = "";
     const nameParts = parts.slice(1);
     if (nameParts.length && /^https?:\/\//i.test(nameParts[nameParts.length - 1])) {
@@ -1913,7 +1986,12 @@ function parseRack(text) {
     }
     const parsed = parseYoutube(url);
     if (!thumb && parsed && parsed.video) thumb = "https://i.ytimg.com/vi/" + parsed.video + "/hqdefault.jpg";
-    section.discs.push({ url: url, name: plainText(nameParts.join(" | "), DISC_NAME_MAX), thumb: thumb });
+    section.discs.push({
+      url: url,
+      name: plainText(nameParts.join(" | "), DISC_NAME_MAX),
+      thumb: thumb,
+      chapters: chapterList,
+    });
     total += 1;
   }
   return list;
@@ -1921,8 +1999,9 @@ function parseRack(text) {
 
 function serializeRack(list) {
   const lines = [
-    "# url | name | thumbnail url",
-    "# The name may itself contain \" | \". The thumbnail is the last field.",
+    "# url | name | thumbnail url | chapters",
+    "# The name may itself contain \" | \". The thumbnail is the last field that starts with http.",
+    "# Chapters are optional and come last: 0:00 Title; 9:34 Title",
     "",
   ];
   for (const section of list) {
@@ -1932,7 +2011,10 @@ function serializeRack(list) {
     for (const disc of section.discs) {
       const url = canonicalDiscUrl(disc.url);
       if (!url) continue;
-      lines.push([url, plainText(disc.name, DISC_NAME_MAX), canonicalThumb(disc.thumb)].join(" | "));
+      const fields = [url, plainText(disc.name, DISC_NAME_MAX), canonicalThumb(disc.thumb)];
+      const chapterField = formatChapters(disc.chapters);
+      if (chapterField) fields.push(chapterField);
+      lines.push(fields.join(" | "));
     }
     lines.push("");
   }
@@ -2054,6 +2136,7 @@ async function rememberDisc(raw) {
     url: url,
     name: info.name || url,
     thumb: canonicalThumb(info.thumb) || "",
+    chapters: [],
   });
   if (!rememberRack()) {
     section.discs.pop();
