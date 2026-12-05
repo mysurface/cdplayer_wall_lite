@@ -5,3 +5,5 @@ VERSION
 docs/
 utils/
 .api
+worker/
+wrangler.jsonc
