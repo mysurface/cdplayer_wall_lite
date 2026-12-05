@@ -2,13 +2,13 @@
 
 A wall CD player for YouTube videos and playlists. The player, the monitor, and the flip clock run in the page. The folder works on a static host. Deploy the Worker when you want a new single video to pick up chapter times.
 
-![The wall, with notes for dragging the devices, the rack, and the link bar.](docs/the-wall.png)
+![The wall, with notes for dragging the devices, the lamp, the rack, and the link bar.](docs/the-wall.png)
 
 ## The wall
 
 The flip clock is the time above the player. The monitor shows the video. The player spins that same picture on the disc. Volume and tone are the two sliders, and the four buttons are play, stop, previous, and next.
 
-The rack at the lower left holds the discs. The card at its left is the open rack, and a short press switches racks. Hover or hold that card to add a rack or rename it. The link bar along the bottom takes a YouTube link. Download and upload move the whole shelf as one file. On a playlist the counter at the right is the current song, such as `1 / 10`.
+The rack at the lower left holds the discs. The card at its left is the open rack, and a short press switches racks. The lamp on the card shows or hides the official racks, and the card says OFFICIAL or USER. Hover or hold that card to add a rack. A rack you made can be renamed or deleted. The link bar along the bottom takes a YouTube link. Download saves your racks as `cdrack-user.ini`. Upload replaces those racks. On a playlist the counter at the right is the current song, such as `1 / 10`.
 
 ## Run it locally
 
@@ -18,7 +18,7 @@ From this folder:
 python -m http.server 8773
 ```
 
-Open http://127.0.0.1:8773/. Do not open `index.html` as a file. This static server does not answer `/api/chapters`.
+Open http://localhost:8773/. Do not open `index.html` as a file. This static server does not answer `/api/chapters`.
 
 ## The rack
 
@@ -34,7 +34,7 @@ The name may itself contain ` | `. The thumbnail is the last field that starts w
 ch=0:00,9:34,11:52
 ```
 
-After the first edit, the browser keeps its own shelf. A reload still copies chapter times from the shipped file onto the same videos. Names, covers, and discs you added or removed stay put. Upload replaces the whole shelf.
+The shipped file is the official shelf. The lamp on the leather card shows it or hides all of it, and that choice stays in this browser. Racks you add are kept separately. A link pasted while an official rack is open still plays, and the bar says it was not added. Download writes only your racks. Upload replaces your racks and leaves the official shelf alone. A reload still copies chapter times from the shipped file onto the same videos in your racks.
 
 Next and previous change songs on a playlist. On a single video they seek the next or previous chapter when times are saved, and otherwise jump 10 seconds.
 
@@ -90,10 +90,10 @@ YOUTUBE_API_KEY=your-key
 ```
 
 ```powershell
-npx wrangler dev --port 8787 --ip 127.0.0.1
+npx wrangler dev --port 8787 --ip localhost
 ```
 
-Open http://127.0.0.1:8787/.
+Open http://localhost:8787/.
 
 `videos.list` costs 1 unit per request. The default quota is 10,000 units a day. The page sends one video id at a time, and only when a single video has no saved times.
 

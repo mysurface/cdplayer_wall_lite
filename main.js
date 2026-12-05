@@ -1,4 +1,4 @@
-// LOFI SESSIONS 1.1.0
+// LOFI SESSIONS 1.2.0
 import * as THREE from "three";
 
 // The plates are tight crops of the original 1408 sheet: player offset
@@ -660,7 +660,21 @@ function currentTrack() {
   return tracks[index] || null;
 }
 
+let noteLock = "";
+let noteLockUntil = 0;
+
 function setNote(text) {
+  const held = noteLock && Date.now() < noteLockUntil;
+  if (held && text !== noteLock) return;
+  if (!held) noteLock = "";
+  const el = document.getElementById("link-note");
+  el.textContent = text || "";
+  document.documentElement.dataset.note = text || "";
+}
+
+function lockNote(text) {
+  noteLock = text;
+  noteLockUntil = Date.now() + 5000;
   const el = document.getElementById("link-note");
   el.textContent = text || "";
   document.documentElement.dataset.note = text || "";
@@ -784,6 +798,8 @@ function rackBoxes() {
     bottom = Math.max(bottom, rect.bottom);
   };
   if (card) take(card.getBoundingClientRect());
+  const lamp = document.getElementById("rack-lamp");
+  if (lamp) take(lamp.getBoundingClientRect());
   if (win && win.width > 1) {
     document.querySelectorAll("#rack-groove .slot").forEach((slot) => {
       const rect = slot.getBoundingClientRect();
@@ -1674,7 +1690,9 @@ bindPress("hit-next", () => step(1), 1);
 
 const RACK_KEY = "cdplayer-wall-lite-rack";
 const SECTION_KEY = "cdplayer-wall-lite-section";
+const LAMP_KEY = "cdplayer-wall-lite-official";
 const RACK_FILE = "cdrack/cdrack.ini";
+const OFFICIAL_NOTE = "cd not added to official rack.";
 const RACK_NAME_MAX = 28;
 const DISC_NAME_MAX = 240;
 const RACK_FILE_MAX = 200000;
@@ -1723,7 +1741,10 @@ function markRack() {
   });
 }
 
+const rackEl = document.getElementById("rack");
 const rackCard = document.getElementById("rack-card");
+const rackLamp = document.getElementById("rack-lamp");
+const rackKind = document.getElementById("rack-kind");
 const rackLabel = document.getElementById("rack-label");
 const rackName = document.getElementById("rack-name");
 const rackVol = document.getElementById("rack-vol");
@@ -1733,7 +1754,12 @@ const rackOpen = document.getElementById("rack-open");
 const rackTitle = document.getElementById("rack-title");
 const rackAsk = document.getElementById("rack-ask");
 let askSlot = null;
+let askRack = false;
 let titleSlot = null;
+let official = [];
+let userRacks = [];
+let officialOn = true;
+let placeholder = null;
 let sections = [];
 let sectionIndex = 0;
 let openSlot = null;
@@ -1980,12 +2006,18 @@ function showSection() {
   const section = sections[sectionIndex];
   const name = cleanRackName(section.name) || "Rack";
   section.name = name;
+  const kind = section.user ? "USER" : "OFFICIAL";
   rackName.textContent = name;
   rackVol.textContent = "";
-  rackCard.title = name;
-  rackCard.setAttribute("aria-label", name);
+  rackKind.textContent = kind;
+  rackCard.classList.toggle("user", !!section.user);
+  rackCard.title = name + ", " + kind.toLowerCase();
+  rackCard.setAttribute("aria-label", name + ", " + kind.toLowerCase());
+  rackLamp.setAttribute("aria-pressed", officialOn ? "true" : "false");
+  rackLamp.setAttribute("aria-label", officialOn ? "Hide official racks" : "Show official racks");
+  rackLabel.hidden = !section.user;
   if (document.activeElement !== rackLabel) rackLabel.value = name;
-  try { localStorage.setItem(SECTION_KEY, name); } catch (e) { /* the shelf still changes */ }
+  try { localStorage.setItem(SECTION_KEY, (section.user ? "user\n" : "official\n") + name); } catch (e) { /* the shelf still changes */ }
   closeCase();
   hideTitle();
   closeAsk();
@@ -2000,17 +2032,19 @@ function showSection() {
     const spine = document.createElement("span");
     spine.className = "spine";
     slot.appendChild(spine);
-    const take = document.createElement("span");
-    take.className = "take";
-    take.textContent = "×";
-    take.setAttribute("role", "button");
-    take.setAttribute("aria-label", "Remove this disc");
-    slot.appendChild(take);
-    slot.addEventListener("pointermove", (event) => {
-      const rect = slot.getBoundingClientRect();
-      slot.classList.toggle("arm", rect.bottom - event.clientY <= 36);
-    });
-    slot.addEventListener("pointerleave", () => slot.classList.remove("arm"));
+    if (section.user) {
+      const take = document.createElement("span");
+      take.className = "take";
+      take.textContent = "×";
+      take.setAttribute("role", "button");
+      take.setAttribute("aria-label", "Remove this disc");
+      slot.appendChild(take);
+      slot.addEventListener("pointermove", (event) => {
+        const rect = slot.getBoundingClientRect();
+        slot.classList.toggle("arm", rect.bottom - event.clientY <= 36);
+      });
+      slot.addEventListener("pointerleave", () => slot.classList.remove("arm"));
+    }
     rackGroove.appendChild(slot);
     paintSlot(slot, disc);
   });
@@ -2026,6 +2060,7 @@ function showRackTools() {
   clearTimeout(rackToolsTimer);
   rackTools.inert = false;
   rackTools.classList.add("open");
+  rackEl.classList.add("arm");
 }
 
 function scheduleHideRackTools() {
@@ -2035,6 +2070,7 @@ function scheduleHideRackTools() {
     if (rackTools.contains(active) || active === rackCard) return;
     rackTools.classList.remove("open");
     rackTools.inert = true;
+    rackEl.classList.remove("arm");
   }, 1000);
 }
 
@@ -2061,13 +2097,26 @@ rackCard.addEventListener("pointerdown", (event) => {
 });
 rackCard.addEventListener("pointerup", () => clearTimeout(rackHoldTimer));
 rackCard.addEventListener("pointercancel", () => clearTimeout(rackHoldTimer));
-rackCard.addEventListener("click", () => {
+rackCard.addEventListener("click", (event) => {
+  if (event.target.closest && event.target.closest("#rack-remove")) {
+    askRemoveRack();
+    return;
+  }
   if (suppressCardClick) {
     suppressCardClick = false;
     return;
   }
   if (!sections.length) return;
   sectionIndex = (sectionIndex + 1) % sections.length;
+  showSection();
+});
+rackLamp.addEventListener("click", () => {
+  const current = sections[sectionIndex];
+  officialOn = !officialOn;
+  try { localStorage.setItem(LAMP_KEY, officialOn ? "on" : "off"); } catch (e) { /* the lamp still moves */ }
+  rebuildSections();
+  const found = current ? sections.indexOf(current) : -1;
+  sectionIndex = found >= 0 ? found : 0;
   showSection();
 });
 rackGroove.addEventListener("pointerover", (event) => {
@@ -2261,9 +2310,46 @@ function discFor(url) {
   return null;
 }
 
+function userDiscCount() {
+  return userRacks.reduce((sum, section) => sum + section.discs.length, 0);
+}
+
+function rebuildSections() {
+  const next = [];
+  if (officialOn) {
+    for (const section of official) next.push(section);
+  }
+  if (userRacks.length) {
+    for (const section of userRacks) next.push(section);
+  }
+  if (!next.length) {
+    if (!placeholder) placeholder = { name: "New", discs: [], user: true, fresh: true };
+    next.push(placeholder);
+  }
+  sections = next;
+}
+
+function savedSection() {
+  let saved = "";
+  try { saved = localStorage.getItem(SECTION_KEY) || ""; } catch (e) { saved = ""; }
+  const breakAt = saved.indexOf("\n");
+  if (breakAt === -1) return { user: true, name: cleanRackName(saved) };
+  return {
+    user: saved.slice(0, breakAt) !== "official",
+    name: cleanRackName(saved.slice(breakAt + 1)),
+  };
+}
+
+function adoptUser(section) {
+  if (!section || !section.fresh) return;
+  section.fresh = false;
+  if (!userRacks.includes(section)) userRacks.push(section);
+  if (placeholder === section) placeholder = null;
+}
+
 function rememberRack() {
   try {
-    localStorage.setItem(RACK_KEY, serializeRack(sections));
+    localStorage.setItem(RACK_KEY, serializeRack(userRacks));
     return true;
   } catch (e) {
     setNote("This browser could not keep the rack.");
@@ -2273,57 +2359,63 @@ function rememberRack() {
 
 function renameRack(raw) {
   const section = sections[sectionIndex];
-  if (!section) return;
+  if (!section || !section.user) {
+    if (section) rackLabel.value = section.name;
+    return;
+  }
   const name = cleanRackName(raw);
-  if (!name || name === section.name) {
+  if (!name || name.toLowerCase() === section.name.toLowerCase()) {
     rackLabel.value = section.name;
     return;
   }
-  const taken = sections.some((item, i) => i !== sectionIndex && item.name.toLowerCase() === name.toLowerCase());
-  if (taken) {
+  const other = userRacks.find((item) => item !== section && item.name.toLowerCase() === name.toLowerCase());
+  if (other) {
     rackLabel.value = section.name;
-    setNote("That rack already has this name.");
+    sectionIndex = Math.max(0, sections.indexOf(other));
+    showSection();
     return;
   }
   const previous = section.name;
+  const wasFresh = !!section.fresh;
   section.name = name;
+  adoptUser(section);
   if (!rememberRack()) {
     section.name = previous;
+    if (wasFresh) {
+      section.fresh = true;
+      userRacks = userRacks.filter((item) => item !== section);
+      placeholder = section;
+    }
     rackLabel.value = previous;
     return;
   }
-  rackName.textContent = name;
-  rackCard.title = name;
-  rackCard.setAttribute("aria-label", name);
-  rackLabel.value = name;
-  try { localStorage.setItem(SECTION_KEY, name); } catch (e) { /* the card still shows it */ }
+  showSection();
 }
 
 function addRack() {
-  if (sections.length >= RACK_SECTION_MAX) {
+  const existing = userRacks.find((section) => section.name.toLowerCase() === "new")
+    || (placeholder && placeholder.name.toLowerCase() === "new" ? placeholder : null);
+  if (existing) {
+    sectionIndex = Math.max(0, sections.indexOf(existing));
+    showSection();
+    showRackTools();
+    rackLabel.hidden = false;
+    rackLabel.focus();
+    rackLabel.select();
+    return;
+  }
+  if (userRacks.length >= RACK_SECTION_MAX) {
     setNote("This shelf is full.");
     return;
   }
-  const used = new Set(sections.map((section) => section.name.toLowerCase()));
-  let name = "New";
-  let n = 2;
-  while (used.has(name.toLowerCase())) {
-    name = cleanRackName("New " + n);
-    n += 1;
-    if (!name || n > 100) {
-      setNote("This shelf is full.");
-      return;
-    }
-  }
-  const section = { name: name, discs: [] };
-  sections.push(section);
-  const previous = sectionIndex;
-  sectionIndex = sections.length - 1;
+  const section = { name: "New", discs: [], user: true };
+  userRacks.push(section);
   if (!rememberRack()) {
-    sections.pop();
-    sectionIndex = previous;
+    userRacks.pop();
     return;
   }
+  rebuildSections();
+  sectionIndex = Math.max(0, sections.indexOf(section));
   showSection();
   showRackTools();
   rackLabel.focus();
@@ -2375,8 +2467,12 @@ async function rememberDisc(raw) {
   }
   const section = sections[sectionIndex];
   if (!section) return false;
+  if (!section.user) {
+    lockNote(OFFICIAL_NOTE);
+    return true;
+  }
   if (section.discs.some((disc) => sameDisc(disc.url, url))) return true;
-  if (section.discs.length >= RACK_DISC_MAX) {
+  if (section.discs.length >= RACK_DISC_MAX || userDiscCount() >= RACK_DISC_TOTAL) {
     setNote("This rack is full.");
     return false;
   }
@@ -2387,6 +2483,8 @@ async function rememberDisc(raw) {
     chapterList = await fetchChapters(parsed.video);
     if (chapterList.length < 2) chapterMisses.add(parsed.video);
   }
+  const wasFresh = !!section.fresh;
+  adoptUser(section);
   section.discs.push({
     url: url,
     name: info.name || url,
@@ -2395,6 +2493,11 @@ async function rememberDisc(raw) {
   });
   if (!rememberRack()) {
     section.discs.pop();
+    if (wasFresh) {
+      section.fresh = true;
+      userRacks = userRacks.filter((item) => item !== section);
+      placeholder = section;
+    }
     return true;
   }
   showSection();
@@ -2477,10 +2580,11 @@ function applyShippedChapters(local, shipped) {
 }
 
 function downloadRack() {
-  const blob = new Blob([serializeRack(sections)], { type: "text/plain;charset=utf-8" });
+  const list = userRacks.length ? userRacks : (placeholder ? [placeholder] : []);
+  const blob = new Blob([serializeRack(list)], { type: "text/plain;charset=utf-8" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = "cdrack.ini";
+  link.download = "cdrack-user.ini";
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -2500,9 +2604,24 @@ function uploadRack(file) {
       setNote("That rack file could not be read.");
       return;
     }
-    sections = parsed;
-    sectionIndex = 0;
-    if (!rememberRack()) return;
+    parsed.forEach((section) => { section.user = true; });
+    if (official.length) applyShippedChapters(parsed, official);
+    const previous = userRacks;
+    const current = sections[sectionIndex];
+    userRacks = parsed;
+    placeholder = null;
+    if (!rememberRack()) {
+      userRacks = previous;
+      return;
+    }
+    rebuildSections();
+    let index = -1;
+    if (current && current.user) {
+      index = sections.findIndex((section) => section.user && section.name.toLowerCase() === current.name.toLowerCase());
+    } else if (current) {
+      index = sections.indexOf(current);
+    }
+    sectionIndex = index >= 0 ? index : 0;
     showSection();
     setNote("Rack loaded.");
   };
@@ -2513,25 +2632,65 @@ function uploadRack(file) {
 async function bootRack() {
   let stored = "";
   try { stored = localStorage.getItem(RACK_KEY) || ""; } catch (e) { stored = ""; }
-  let parsed = stored.trim() ? parseRack(migrateLegacyChapters(stored)) : [];
-  let shipped = [];
+  try { officialOn = localStorage.getItem(LAMP_KEY) !== "off"; } catch (e) { officialOn = true; }
+  userRacks = stored.trim() ? parseRack(migrateLegacyChapters(stored)) : [];
+  userRacks.forEach((section) => { section.user = true; });
+  official = [];
   try {
     const response = await fetch(RACK_FILE);
-    if (response.ok) shipped = parseRack(await response.text());
+    if (response.ok) official = parseRack(await response.text());
   } catch (e) { /* a saved shelf still opens */ }
-  if (!parsed.length) parsed = shipped;
-  else if (shipped.length) applyShippedChapters(parsed, shipped);
-  sections = parsed.length ? parsed : [{ name: "Current", discs: [] }];
-  let saved = "";
-  try { saved = localStorage.getItem(SECTION_KEY) || ""; } catch (e) { saved = ""; }
-  const found = sections.findIndex((section) => section.name === cleanRackName(saved));
-  sectionIndex = found >= 0 ? found : 0;
+  official.forEach((section) => { section.user = false; });
+  if (official.length) applyShippedChapters(userRacks, official);
+  rebuildSections();
+  const saved = savedSection();
+  let index = -1;
+  if (saved.name) {
+    index = sections.findIndex((section) => !!section.user === !!saved.user && section.name.toLowerCase() === saved.name.toLowerCase());
+    if (index < 0) index = sections.findIndex((section) => section.name.toLowerCase() === saved.name.toLowerCase());
+  }
+  sectionIndex = index >= 0 ? index : 0;
+  showSection();
+}
+
+function deleteOpenRack() {
+  const section = sections[sectionIndex];
+  if (!section || !section.user) return;
+  const at = sectionIndex;
+  if (!officialOn && (section.fresh || userRacks.length <= 1)) {
+    const previousName = section.name;
+    const previousDiscs = section.discs;
+    section.name = "New";
+    section.discs = [];
+    if (section.fresh) {
+      showSection();
+      return;
+    }
+    if (!rememberRack()) {
+      section.name = previousName;
+      section.discs = previousDiscs;
+      return;
+    }
+    showSection();
+    return;
+  }
+  const previous = userRacks.slice();
+  userRacks = userRacks.filter((item) => item !== section);
+  if (section.fresh) placeholder = null;
+  if (!rememberRack()) {
+    userRacks = previous;
+    if (section.fresh) placeholder = section;
+    return;
+  }
+  rebuildSections();
+  sectionIndex = Math.min(at, Math.max(0, sections.length - 1));
   showSection();
 }
 
 function placeAsk() {
-  if (!askSlot || rackAsk.hidden) return;
-  const rect = askSlot.getBoundingClientRect();
+  const anchor = askSlot || (askRack ? rackCard : null);
+  if (!anchor || rackAsk.hidden) return;
+  const rect = anchor.getBoundingClientRect();
   const width = rackAsk.offsetWidth;
   const spine = rect.left + rect.width / 2;
   const left = Math.max(width / 2 + 8, Math.min(spine, window.innerWidth - width / 2 - 8));
@@ -2541,21 +2700,40 @@ function placeAsk() {
 
 function closeAsk() {
   askSlot = null;
+  askRack = false;
   rackAsk.hidden = true;
 }
 
 function askRemove(slot) {
+  const section = sections[sectionIndex];
+  if (!section || !section.user) return;
+  askRack = false;
   askSlot = slot;
   hideTitle();
   rackAsk.hidden = false;
   placeAsk();
 }
 
+function askRemoveRack() {
+  const section = sections[sectionIndex];
+  if (!section || !section.user) return;
+  askSlot = null;
+  askRack = true;
+  hideTitle();
+  rackAsk.hidden = false;
+  placeAsk();
+}
+
 document.getElementById("rack-ask-yes").addEventListener("click", () => {
+  if (askRack) {
+    deleteOpenRack();
+    closeAsk();
+    return;
+  }
   if (!askSlot) return;
   const url = askSlot.dataset.url;
   const section = sections[sectionIndex];
-  if (!section) return;
+  if (!section || !section.user) return;
   const previous = section.discs;
   const next = previous.filter((disc) => !sameDisc(disc.url, url));
   if (next.length === previous.length) {
@@ -2605,6 +2783,7 @@ bindSlider("hit-tone", true, () => tone, (v) => { tone = v; });
 window.addEventListener("keydown", (event) => {
   if (event.repeat) return;
   if (event.target === linkField || event.target === rackLabel) return;
+  if (event.target && event.target.closest && event.target.closest("button")) return;
   if (event.target && event.target.getAttribute && event.target.getAttribute("role") === "slider") return;
   if (event.code === "Space") {
     event.preventDefault();
