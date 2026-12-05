@@ -2,6 +2,12 @@
 
 A static wall CD player for YouTube videos and playlists. The player, the monitor, and the flip clock run in the page, so the folder can sit on any static host. Run it locally, change the shelf, or extend the player.
 
+![The wall. Flip clock, monitor, player, rack, and link bar.](docs/the-wall.png)
+
+The flip clock is the time above the player. The monitor shows the video. The player spins that same picture on the disc. Volume and tone are the two sliders, and the four buttons are play, stop, previous, and next.
+
+The rack at the lower left holds the discs. ADD starts another rack, and the card beside it is the name of the open rack. The link bar along the bottom takes a YouTube link. Download and upload move the whole shelf as one file. On a playlist the counter at the right is the current song, such as `1 / 10`.
+
 ## Run it locally
 
 From this folder:
@@ -26,7 +32,7 @@ The name may itself contain ` | `. The thumbnail is the last field that starts w
 0:00 Title; 9:34 Title
 ```
 
-Paste a YouTube link into the open rack. Download and upload sit on the bottom bar. After the first edit, the browser keeps its own copy and ignores later changes to the shipped file until that copy is cleared or a file is uploaded.
+After the first edit, the browser keeps its own copy and ignores later changes to the shipped file until that copy is cleared or a file is uploaded.
 
 Next and previous change songs on a playlist. On a single video they seek the next or previous chapter when the line has times, and otherwise jump 10 seconds.
 
