@@ -1851,7 +1851,55 @@ function showSection() {
   markRack();
 }
 
+const rackTools = document.getElementById("rack-tools");
+let rackToolsTimer = 0;
+let rackHoldTimer = 0;
+let suppressCardClick = false;
+
+function showRackTools() {
+  clearTimeout(rackToolsTimer);
+  rackTools.inert = false;
+  rackTools.classList.add("open");
+}
+
+function scheduleHideRackTools() {
+  clearTimeout(rackToolsTimer);
+  rackToolsTimer = setTimeout(() => {
+    const active = document.activeElement;
+    if (rackTools.contains(active) || active === rackCard) return;
+    rackTools.classList.remove("open");
+    rackTools.inert = true;
+  }, 1000);
+}
+
+rackCard.addEventListener("pointerenter", showRackTools);
+rackTools.addEventListener("pointerenter", showRackTools);
+rackCard.addEventListener("pointerleave", () => {
+  clearTimeout(rackHoldTimer);
+  scheduleHideRackTools();
+});
+rackTools.addEventListener("pointerleave", scheduleHideRackTools);
+rackCard.addEventListener("focus", showRackTools);
+rackTools.addEventListener("focusin", showRackTools);
+rackCard.addEventListener("blur", scheduleHideRackTools);
+rackTools.addEventListener("focusout", scheduleHideRackTools);
+rackCard.addEventListener("contextmenu", (event) => event.preventDefault());
+rackCard.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  clearTimeout(rackHoldTimer);
+  rackHoldTimer = setTimeout(() => {
+    rackHoldTimer = 0;
+    suppressCardClick = true;
+    showRackTools();
+  }, 500);
+});
+rackCard.addEventListener("pointerup", () => clearTimeout(rackHoldTimer));
+rackCard.addEventListener("pointercancel", () => clearTimeout(rackHoldTimer));
 rackCard.addEventListener("click", () => {
+  if (suppressCardClick) {
+    suppressCardClick = false;
+    return;
+  }
   if (!sections.length) return;
   sectionIndex = (sectionIndex + 1) % sections.length;
   showSection();
@@ -2111,6 +2159,7 @@ function addRack() {
     return;
   }
   showSection();
+  showRackTools();
   rackLabel.focus();
   rackLabel.select();
 }

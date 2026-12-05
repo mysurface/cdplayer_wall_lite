@@ -8,7 +8,7 @@ A wall CD player for YouTube videos and playlists. The player, the monitor, and 
 
 The flip clock is the time above the player. The monitor shows the video. The player spins that same picture on the disc. Volume and tone are the two sliders, and the four buttons are play, stop, previous, and next.
 
-The rack at the lower left holds the discs. ADD starts another rack, and the card beside it is the name of the open rack. The link bar along the bottom takes a YouTube link. Download and upload move the whole shelf as one file. On a playlist the counter at the right is the current song, such as `1 / 10`.
+The rack at the lower left holds the discs. The card at its left is the open rack, and a short press switches racks. Hover or hold that card to add a rack or rename it. The link bar along the bottom takes a YouTube link. Download and upload move the whole shelf as one file. On a playlist the counter at the right is the current song, such as `1 / 10`.
 
 ## Run it locally
 

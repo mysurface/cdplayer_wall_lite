@@ -401,46 +401,56 @@
     #rack-tools {
       position: absolute;
       left: 0.8rem;
-      bottom: calc(var(--case-h) + 14px);
-      z-index: 2;
+      bottom: calc(var(--case-h) + 12px);
+      z-index: 4;
       display: flex;
       align-items: center;
       gap: 0.35rem;
-      padding: 0.18rem 0.35rem;
+      height: 1.7rem;
+      padding: 0 0.4rem;
+      border: 1px solid rgba(255, 244, 230, 0.16);
       border-radius: 2px;
-      background: linear-gradient(90deg, #e7d7bc, #f6efe2 40%, #f3ead9);
-      box-shadow: 0 8px 14px rgba(36, 18, 8, 0.28);
+      background: rgba(18, 12, 8, 0.55);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #f4efe8;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease;
+    }
+
+    #rack-tools.open {
+      opacity: 1;
       pointer-events: auto;
     }
 
     #rack-add {
       flex: none;
       margin: 0;
-      padding: 0.12rem 0.45rem;
-      border: 1px solid #6b4328;
+      padding: 0 0.4rem;
+      border: 1px solid rgba(255, 244, 230, 0.28);
       border-radius: 2px;
       background: transparent;
-      color: #3a2918;
-      font: 600 0.68rem/1.4 Georgia, "Times New Roman", serif;
-      letter-spacing: 0.14em;
+      color: #f4efe8;
+      font: 400 0.9rem/1.4 Consolas, "Cascadia Mono", monospace;
       cursor: pointer;
     }
 
     #rack-add:focus-visible,
     #rack-label:focus-visible {
-      outline: 1px solid #6b4328;
+      outline: 1px solid rgba(244, 239, 232, 0.7);
       outline-offset: 1px;
     }
 
     #rack-label {
-      width: 9.5rem;
+      width: 8.5rem;
       margin: 0;
-      padding: 0.05rem 0.2rem;
+      padding: 0 0.15rem;
       border: 0;
-      border-bottom: 1px solid rgba(58, 41, 24, 0.4);
+      border-bottom: 1px solid rgba(255, 244, 230, 0.28);
       background: transparent;
-      color: #3a2918;
-      font: 600 0.82rem/1.3 Georgia, "Times New Roman", serif;
+      color: #f4efe8;
+      font: 400 0.82rem/1.3 Consolas, "Cascadia Mono", "Microsoft JhengHei", monospace;
       user-select: text;
     }
 
@@ -889,14 +899,14 @@
   </div>
   <div id="rack">
     <div id="rack-plank"></div>
-    <div id="rack-tools">
-      <button id="rack-add" type="button">ADD</button>
-      <input id="rack-label" type="text" maxlength="18" spellcheck="false" autocomplete="off" aria-label="Rack name" value="Jazz Vol.01">
-    </div>
     <button id="rack-card" type="button" aria-label="Jazz Vol.01">
       <span id="rack-name">Jazz</span>
       <span id="rack-vol">Vol.01</span>
     </button>
+    <div id="rack-tools" inert>
+      <button id="rack-add" type="button" aria-label="Add a rack">+</button>
+      <input id="rack-label" type="text" maxlength="18" spellcheck="false" autocomplete="off" aria-label="Rack name" value="Jazz Vol.01">
+    </div>
     <div id="rack-window">
       <div id="rack-groove"></div>
     </div>
