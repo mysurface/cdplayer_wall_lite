@@ -26,13 +26,13 @@ Open http://127.0.0.1:8773/. Do not open `index.html` as a file.
 url | name | thumbnail url | chapters
 ```
 
-The name may itself contain ` | `. The thumbnail is the last field that starts with `http`. Chapters are optional and come last:
+The name may itself contain ` | `. The thumbnail is the last field that starts with `http`. Chapters are optional, times only, and come last. A time at or over one hour is `h:mm:ss`.
 
 ```
-0:00 Title; 9:34 Title
+ch=0:00,9:34,11:52
 ```
 
-After the first edit, the browser keeps its own copy and ignores later changes to the shipped file until that copy is cleared or a file is uploaded.
+After the first edit, the browser keeps its own shelf. A reload still copies chapter times from the shipped file onto the same videos. Names, covers, and discs you added or removed stay put. Upload replaces the whole shelf.
 
 Next and previous change songs on a playlist. On a single video they seek the next or previous chapter when the line has times, and otherwise jump 10 seconds.
 

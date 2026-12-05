@@ -1887,13 +1887,13 @@ rackWindow.addEventListener("scroll", () => {
 
 function parseChapters(field) {
   const text = String(field || "").trim();
-  if (!text || text.length > 4000) return [];
-  const bits = text.split(";").map((bit) => bit.trim()).filter((bit) => bit !== "");
+  if (!text.startsWith("ch=") || text.length > 4000) return [];
+  const bits = text.slice(3).split(",").map((bit) => bit.trim()).filter((bit) => bit !== "");
   if (bits.length < 2 || bits.length > CHAPTER_MAX) return [];
   const out = [];
   let last = -1;
   for (const bit of bits) {
-    const match = bit.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?(?:\s+(.+))?$/);
+    const match = bit.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?$/);
     if (!match) return [];
     const head = Number(match[1]);
     const mid = Number(match[2]);
@@ -1907,7 +1907,7 @@ function parseChapters(field) {
       seconds = head * 3600 + mid * 60 + tail;
     }
     if (seconds > 48 * 3600 || seconds <= last) return [];
-    out.push({ t: seconds, title: plainText(String(match[4] || "").replace(/[|;]/g, " "), 80) });
+    out.push({ t: seconds, title: "" });
     last = seconds;
   }
   return out;
@@ -1925,16 +1925,19 @@ function formatStamp(total) {
 
 function formatChapters(list) {
   if (!Array.isArray(list) || list.length < 2) return "";
-  const parts = [];
+  const stamps = [];
+  let last = -1;
   for (const item of list) {
     if (!item || !Number.isFinite(item.t)) return "";
-    const title = plainText(String(item.title || "").replace(/[|;]/g, " "), 80);
-    parts.push(title ? formatStamp(item.t) + " " + title : formatStamp(item.t));
-    if (parts.length >= CHAPTER_MAX) break;
+    const seconds = Math.floor(item.t);
+    if (seconds <= last || seconds > 48 * 3600) return "";
+    stamps.push(formatStamp(seconds));
+    last = seconds;
+    if (stamps.length >= CHAPTER_MAX) break;
   }
-  if (parts.length < 2) return "";
-  const field = parts.join("; ");
-  return parseChapters(field).length === parts.length ? field : "";
+  if (stamps.length < 2) return "";
+  const field = "ch=" + stamps.join(",");
+  return parseChapters(field).length === stamps.length ? field : "";
 }
 
 function parseRack(text) {
@@ -1966,14 +1969,14 @@ function parseRack(text) {
       continue;
     }
     if (!section || section.discs.length >= RACK_DISC_MAX || total >= RACK_DISC_TOTAL) continue;
-    // The chapter list is optional and last, and it does not start with http.
-    // Pop it before the thumbnail so a name can still contain " | ".
+    // Chapters are only a last field that starts with ch=. Anything else
+    // stays in the name, so a title full of clock times is not a chapter list.
     const parts = line.split("|").map((part) => part.trim()).filter((part) => part !== "");
     if (!parts.length) continue;
     const url = canonicalDiscUrl(parts[0]);
     if (!url) continue;
     let chapterList = [];
-    if (parts.length > 1) {
+    if (parts.length > 1 && parts[parts.length - 1].startsWith("ch=")) {
       const parsedChapters = parseChapters(parts[parts.length - 1]);
       if (parsedChapters.length >= 2) {
         chapterList = parsedChapters;
@@ -2002,7 +2005,7 @@ function serializeRack(list) {
   const lines = [
     "# url | name | thumbnail url | chapters",
     "# The name may itself contain \" | \". The thumbnail is the last field that starts with http.",
-    "# Chapters are optional and come last: 0:00 Title; 9:34 Title",
+    "# Chapters are optional and come last: ch=0:00,9:34,11:52",
     "",
   ];
   for (const section of list) {
@@ -2147,6 +2150,81 @@ async function rememberDisc(raw) {
   return true;
 }
 
+function legacyTimes(field) {
+  const raw = String(field || "").trim();
+  if (!raw || raw.startsWith("ch=") || raw.length > 4000) return null;
+  const bits = raw.split(";").map((bit) => bit.trim()).filter((bit) => bit !== "");
+  if (bits.length < 2 || bits.length > CHAPTER_MAX) return null;
+  const times = [];
+  let last = -1;
+  for (const bit of bits) {
+    const match = bit.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?(?:\s+(.+))?$/);
+    if (!match) return null;
+    const head = Number(match[1]);
+    const mid = Number(match[2]);
+    const tail = match[3] == null ? null : Number(match[3]);
+    let seconds = 0;
+    if (tail == null) {
+      if (mid >= 60) return null;
+      seconds = head * 60 + mid;
+    } else {
+      if (mid >= 60 || tail >= 60) return null;
+      seconds = head * 3600 + mid * 60 + tail;
+    }
+    if (seconds > 48 * 3600 || seconds <= last) return null;
+    times.push(seconds);
+    last = seconds;
+  }
+  return times;
+}
+
+function migrateLegacyChapters(text) {
+  const source = String(text || "");
+  const newline = source.includes("\r\n") ? "\r\n" : "\n";
+  const ends = source.endsWith("\n");
+  const lines = source.split(/\r?\n/).map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || /^\[[^\]]+\]$/.test(trimmed)) return line;
+    const parts = line.split("|");
+    while (parts.length && !parts[parts.length - 1].trim()) parts.pop();
+    if (!parts.length || parts[parts.length - 1].trim().startsWith("ch=")) return line;
+    const times = legacyTimes(parts[parts.length - 1]);
+    if (!times) return line;
+    parts.pop();
+    while (parts.length && !parts[parts.length - 1].trim()) parts.pop();
+    const field = formatChapters(times.map((t) => ({ t: t })));
+    const base = parts.join("|").replace(/\s+$/, "");
+    if (!field) return base;
+    return base ? base + " | " + field : field;
+  });
+  let body = lines.join(newline);
+  if (ends && body && !body.endsWith("\n")) body += newline;
+  return body;
+}
+
+function videoKey(url) {
+  const parsed = parseYoutube(url);
+  if (!parsed || parsed.playlist || !parsed.video) return "";
+  return parsed.video;
+}
+
+function applyShippedChapters(local, shipped) {
+  const byVideo = new Map();
+  for (const section of shipped) {
+    for (const disc of section.discs) {
+      const key = videoKey(disc.url);
+      if (!key || !disc.chapters || disc.chapters.length < 2 || byVideo.has(key)) continue;
+      byVideo.set(key, disc.chapters);
+    }
+  }
+  for (const section of local) {
+    for (const disc of section.discs) {
+      const found = byVideo.get(videoKey(disc.url));
+      if (found) disc.chapters = found.map((item) => ({ t: item.t, title: "" }));
+    }
+  }
+}
+
 function downloadRack() {
   const blob = new Blob([serializeRack(sections)], { type: "text/plain;charset=utf-8" });
   const link = document.createElement("a");
@@ -2166,7 +2244,7 @@ function uploadRack(file) {
   }
   const reader = new FileReader();
   reader.onload = () => {
-    const parsed = parseRack(String(reader.result || ""));
+    const parsed = parseRack(migrateLegacyChapters(String(reader.result || "")));
     if (!parsed.length) {
       setNote("That rack file could not be read.");
       return;
@@ -2184,13 +2262,14 @@ function uploadRack(file) {
 async function bootRack() {
   let stored = "";
   try { stored = localStorage.getItem(RACK_KEY) || ""; } catch (e) { stored = ""; }
-  let parsed = stored.trim() ? parseRack(stored) : [];
-  if (!parsed.length) {
-    try {
-      const response = await fetch(RACK_FILE);
-      if (response.ok) parsed = parseRack(await response.text());
-    } catch (e) { /* the shelf stays empty */ }
-  }
+  let parsed = stored.trim() ? parseRack(migrateLegacyChapters(stored)) : [];
+  let shipped = [];
+  try {
+    const response = await fetch(RACK_FILE);
+    if (response.ok) shipped = parseRack(await response.text());
+  } catch (e) { /* a saved shelf still opens */ }
+  if (!parsed.length) parsed = shipped;
+  else if (shipped.length) applyShippedChapters(parsed, shipped);
   sections = parsed.length ? parsed : [{ name: "Current", discs: [] }];
   let saved = "";
   try { saved = localStorage.getItem(SECTION_KEY) || ""; } catch (e) { saved = ""; }

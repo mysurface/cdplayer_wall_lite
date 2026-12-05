@@ -3,3 +3,5 @@ README.md
 RELEASE.md
 VERSION
 docs/
+utils/
+.api

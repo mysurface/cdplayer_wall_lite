@@ -6,12 +6,12 @@ Usage:
 The ini path is required. Nothing in this file is hardcoded to one rack.
 
 A playlist line is left alone. A single video keeps its url, name, and
-thumbnail. When the watch page has real clock times, they are written as
-the last field:
+thumbnail. Chapter times are a marked last field, with no titles:
 
-    0:00 Title; 9:34 Title
+    ch=0:00,3:34,7:11
 
-A numbered track list with no clock time is not turned into chapters.
+A time at or over one hour is written h:mm:ss. An older last field of
+"0:00 Title; 3:34 Title" is converted once. Only a ch= field is chapters.
 The player page does not run this script.
 """
 
@@ -27,9 +27,9 @@ from urllib.parse import parse_qs, urlparse
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 MAX_CHAPTERS = 40
-MAX_TITLE = 60
 MAX_FIELD = 4000
 MAX_SECONDS = 48 * 3600
+STAMP_RE = re.compile(r"^(\d{1,3}):(\d{2})(?::(\d{2}))?$")
 ITEM_RE = re.compile(r"^(\d{1,3}):(\d{2})(?::(\d{2}))?(?:\s+(.+))?$")
 DESC_RE = re.compile(
     r"^\s*(?:[-*•]\s*)?(?:[\[(])?\s*(\d{1,3}):(\d{2})(?::(\d{2}))?\s*(?:[\])])?"
@@ -53,15 +53,67 @@ def stamp_seconds(hours_or_minutes, second_or_minute, seconds, has_hours):
     return total
 
 
-def parse_chapter_field(field):
-    """Return a list of (seconds, title), or None when the field is not a chapter list."""
-    text = str(field or "").strip()
-    if not text or len(text) > MAX_FIELD:
+def stamp_of(text):
+    match = STAMP_RE.fullmatch(str(text or "").strip())
+    if not match:
         return None
-    bits = [bit.strip() for bit in text.split(";") if bit.strip()]
+    first = int(match.group(1))
+    second = int(match.group(2))
+    third = match.group(3)
+    if third is None:
+        return stamp_seconds(first, second, 0, False)
+    return stamp_seconds(first, second, int(third), True)
+
+
+def format_stamp(seconds):
+    seconds = int(seconds)
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return "%d:%02d:%02d" % (hours, minutes, secs)
+    return "%d:%02d" % (minutes, secs)
+
+
+def format_chapters(times):
+    if not times or len(times) < 2:
+        return ""
+    field = "ch=" + ",".join(format_stamp(seconds) for seconds in times[:MAX_CHAPTERS])
+    if len(field) > MAX_FIELD or ch_times(field) != list(times[:MAX_CHAPTERS]):
+        return ""
+    return field
+
+
+def is_ch_field(text):
+    """True only for a marked chapter field, including an empty ch=."""
+    raw = str(text or "").strip()
+    if not raw.startswith("ch="):
+        return False
+    body = raw[3:].strip()
+    if not body:
+        return True
+    bits = [bit.strip() for bit in body.split(",")]
+    return all(stamp_of(bit) is not None for bit in bits)
+
+
+def ch_times(text):
+    raw = str(text or "").strip()
+    if not is_ch_field(raw):
+        return None
+    body = raw[3:].strip()
+    if not body:
+        return []
+    return [stamp_of(bit.strip()) for bit in body.split(",")]
+
+
+def old_times(text):
+    """Times from a legacy '0:00 Title; 3:34 Title' field, or None."""
+    raw = str(text or "").strip()
+    if not raw or raw.startswith("ch=") or len(raw) > MAX_FIELD:
+        return None
+    bits = [bit.strip() for bit in raw.split(";") if bit.strip()]
     if len(bits) < 2 or len(bits) > MAX_CHAPTERS:
         return None
-    out = []
+    times = []
     last = -1
     for bit in bits:
         match = ITEM_RE.fullmatch(bit)
@@ -76,65 +128,48 @@ def parse_chapter_field(field):
             total = stamp_seconds(first, second, int(third), True)
         if total is None or total <= last:
             return None
-        out.append((total, (match.group(4) or "").strip()))
+        times.append(total)
         last = total
-    return out
+    return times
 
 
-def plain_title(raw):
-    text = re.sub(r"[\u0000-\u001F\u007F-\u009F\u2028\u2029]", " ", str(raw or ""))
-    text = re.sub(r"[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]", "", text)
-    text = text.replace("<", " ").replace(">", " ").replace("|", " ").replace(";", " ")
-    text = re.sub(r"[ \t\f\v]+", " ", text).strip()
-    chars = list(text)
-    if len(chars) > MAX_TITLE:
-        text = "".join(chars[:MAX_TITLE]).strip()
-    return text
+def within_duration(times, duration):
+    if not duration or duration <= 0:
+        return [seconds for seconds in times if 0 <= seconds <= MAX_SECONDS]
+    return [seconds for seconds in times if 0 <= seconds <= duration and seconds <= MAX_SECONDS]
 
 
-def format_stamp(seconds):
-    seconds = int(seconds)
-    hours, rem = divmod(seconds, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return "%d:%02d:%02d" % (hours, minutes, secs)
-    return "%d:%02d" % (minutes, secs)
+def strictly_ascending(times):
+    for index in range(1, len(times)):
+        if times[index] <= times[index - 1]:
+            return False
+    return True
 
 
-def format_chapters(chapters):
-    parts = []
-    for seconds, title in chapters[:MAX_CHAPTERS]:
-        label = plain_title(title)
-        parts.append((format_stamp(seconds) + " " + label).strip())
-    if len(parts) < 2:
-        return ""
-    field = "; ".join(parts)
-    if len(field) > MAX_FIELD or parse_chapter_field(field) is None:
-        return ""
-    return field
-
-
-def clean_times(items):
-    ordered = []
-    for seconds, title in items:
-        if not isinstance(seconds, int):
-            continue
-        if seconds < 0 or seconds > MAX_SECONDS:
-            continue
-        ordered.append((seconds, plain_title(title)))
-    ordered.sort(key=lambda item: item[0])
-    out = []
-    for seconds, title in ordered:
-        if out and seconds <= out[-1][0]:
-            if not out[-1][1] and title:
-                out[-1] = (out[-1][0], title)
-            continue
-        out.append((seconds, title))
-        if len(out) >= MAX_CHAPTERS:
-            break
-    if len(out) < 2:
+def accept_markers(times, duration):
+    """Keep chapterRenderer order. A list that goes backwards is rejected, not sorted."""
+    if len(times) < 2 or not strictly_ascending(times):
         return []
-    return out
+    kept = within_duration(times, duration)
+    if len(kept) < 2 or not strictly_ascending(kept):
+        return []
+    return kept[:MAX_CHAPTERS]
+
+
+def accept_description(times, duration):
+    """YouTube's description rules. Out of order rejects the list. Do not sort."""
+    if len(times) < 3 or times[0] != 0 or not strictly_ascending(times):
+        return []
+    for index in range(1, len(times)):
+        if times[index] - times[index - 1] < 10:
+            return []
+    kept = within_duration(times, duration)
+    if len(kept) < 3 or kept[0] != 0 or not strictly_ascending(kept):
+        return []
+    for index in range(1, len(kept)):
+        if kept[index] - kept[index - 1] < 10:
+            return []
+    return kept[:MAX_CHAPTERS]
 
 
 def text_of(node):
@@ -154,89 +189,89 @@ def text_of(node):
     return ""
 
 
-def loose_stamp(text):
-    match = ITEM_RE.fullmatch(str(text or "").strip())
-    if not match:
-        return None
-    first = int(match.group(1))
-    second = int(match.group(2))
-    third = match.group(3)
-    if third is None:
-        return stamp_seconds(first, second, 0, False)
-    return stamp_seconds(first, second, int(third), True)
-
-
-def chapter_renderer_item(renderer):
+def chapter_renderer_seconds(renderer):
     millis = renderer.get("timeRangeStartMillis")
     if not isinstance(millis, (int, float)) or millis < 0:
         return None
-    return (int(millis // 1000), text_of(renderer.get("title")))
+    return int(millis // 1000)
 
 
-def macro_item(item):
-    seconds = None
+def macro_seconds(item):
     tap = item.get("onTap")
     if isinstance(tap, dict):
         endpoint = tap.get("watchEndpoint")
         if isinstance(endpoint, dict) and isinstance(endpoint.get("startTimeSeconds"), (int, float)):
-            seconds = int(endpoint["startTimeSeconds"])
-    if seconds is None:
-        seconds = loose_stamp(text_of(item.get("timeDescription")))
-    if seconds is None:
-        return None
-    return (seconds, text_of(item.get("title")))
+            return int(endpoint["startTimeSeconds"])
+    return stamp_of(text_of(item.get("timeDescription")))
 
 
-def collect_markers(root):
-    """Read chapter markers for this video only.
-
-    The walk starts at the player overlays and the engagement panels. It does
-    not walk related videos, so their timestamps cannot leak into this list.
-    Heatmap markers are not chapters.
-    """
-    picked = []
-    macros = []
-    stack = []
-    if isinstance(root, dict):
-        for key in ("playerOverlays", "engagementPanels"):
-            if key in root:
-                stack.append(root[key])
+def walk_ordered(nodes, visit):
+    stack = list(nodes)
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            mapping = node.get("markersMap")
-            if isinstance(mapping, list):
-                for entry in mapping:
-                    if not isinstance(entry, dict):
-                        continue
-                    key = str(entry.get("key") or "").upper()
-                    if "HEAT" in key or "CHAPTER" not in key:
-                        continue
-                    value = entry.get("value")
-                    chapters = value.get("chapters") if isinstance(value, dict) else None
-                    if not isinstance(chapters, list):
-                        continue
-                    for chapter in chapters:
-                        renderer = chapter.get("chapterRenderer") if isinstance(chapter, dict) else None
-                        if isinstance(renderer, dict):
-                            item = chapter_renderer_item(renderer)
-                            if item:
-                                picked.append(item)
-            macro = node.get("macroMarkersListItemRenderer")
-            if isinstance(macro, dict):
-                item = macro_item(macro)
-                if item:
-                    macros.append(item)
-            stack.extend(node.values())
+            visit(node)
+            values = list(node.values())
+            for value in reversed(values):
+                stack.append(value)
         elif isinstance(node, list):
-            stack.extend(node)
-    cleaned = clean_times(picked)
-    if len(cleaned) >= 2:
-        return cleaned
-    return clean_times(macros)
+            for value in reversed(node):
+                stack.append(value)
 
 
-def chapters_from_description(text):
+def best_markers(root, duration):
+    """chapterRenderer lists win over the macro list. Description is not read here."""
+    described = []
+    others = []
+    macros = []
+
+    def visit(node):
+        mapping = node.get("markersMap")
+        if isinstance(mapping, list):
+            for entry in mapping:
+                if not isinstance(entry, dict):
+                    continue
+                key = str(entry.get("key") or "").upper()
+                if "HEAT" in key or "CHAPTER" not in key:
+                    continue
+                value = entry.get("value")
+                chapters = value.get("chapters") if isinstance(value, dict) else None
+                if not isinstance(chapters, list):
+                    continue
+                times = []
+                for chapter in chapters:
+                    renderer = chapter.get("chapterRenderer") if isinstance(chapter, dict) else None
+                    if not isinstance(renderer, dict):
+                        continue
+                    seconds = chapter_renderer_seconds(renderer)
+                    if seconds is not None:
+                        times.append(seconds)
+                if not times:
+                    continue
+                if "DESCRIPTION" in key:
+                    described.append(times)
+                else:
+                    others.append(times)
+        macro = node.get("macroMarkersListItemRenderer")
+        if isinstance(macro, dict):
+            seconds = macro_seconds(macro)
+            if seconds is not None:
+                macros.append(seconds)
+
+    roots = []
+    if isinstance(root, dict):
+        for key in ("playerOverlays", "engagementPanels"):
+            if key in root:
+                roots.append(root[key])
+    walk_ordered(roots, visit)
+    for times in described + others:
+        accepted = accept_markers(times, duration)
+        if accepted:
+            return accepted
+    return accept_markers(macros, duration)
+
+
+def description_times(text):
     found = []
     for line in str(text or "").splitlines():
         for piece in line.split(";"):
@@ -252,8 +287,8 @@ def chapters_from_description(text):
                 total = stamp_seconds(first, second, int(third), True)
             if total is None:
                 continue
-            found.append((total, match.group(4) or ""))
-    return clean_times(found)
+            found.append(total)
+    return found
 
 
 def description_from(obj):
@@ -268,6 +303,20 @@ def description_from(obj):
             if isinstance(desc, dict) and isinstance(desc.get("simpleText"), str):
                 return desc["simpleText"]
     return ""
+
+
+def length_seconds(obj):
+    details = obj.get("videoDetails") if isinstance(obj, dict) else None
+    if not isinstance(details, dict):
+        return None
+    raw = details.get("lengthSeconds")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)) and raw > 0:
+        return int(raw)
+    if isinstance(raw, str) and raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    return None
 
 
 def assigned_objects(html, name):
@@ -304,23 +353,26 @@ def assigned_objects(html, name):
 
 
 def chapters_from_html(html):
+    duration = None
     markers = []
     descriptions = []
     for obj in assigned_objects(html, "ytInitialPlayerResponse"):
-        got = collect_markers(obj)
+        if duration is None:
+            duration = length_seconds(obj)
+        got = best_markers(obj, duration)
         if len(got) > len(markers):
             markers = got
-        got = chapters_from_description(description_from(obj))
+        got = accept_description(description_times(description_from(obj)), duration)
         if len(got) > len(descriptions):
             descriptions = got
     if len(markers) < 2:
         for obj in assigned_objects(html, "ytInitialData"):
-            got = collect_markers(obj)
+            got = best_markers(obj, duration)
             if len(got) > len(markers):
                 markers = got
     if len(markers) >= 2:
         return markers
-    if len(descriptions) >= 2:
+    if len(descriptions) >= 3:
         return descriptions
     return []
 
@@ -361,45 +413,104 @@ def classify_url(raw):
     return ("skip", "")
 
 
-def line_target(line):
-    """Return ('video', id, chapter_field_or_empty) for a disc line, else ('keep', '', '')."""
+def line_kind(line):
+    """Return ('video', id), ('playlist', ''), or ('keep', '')."""
     stripped = line.strip()
     if not stripped or stripped.startswith("#") or (stripped.startswith("[") and stripped.endswith("]")):
-        return ("keep", "", "")
+        return ("keep", "")
     parts = line.split("|")
     if not parts or not parts[0].strip():
-        return ("keep", "", "")
+        return ("keep", "")
     kind, video = classify_url(parts[0].strip())
-    if kind != "video":
-        return (kind if kind == "playlist" else "keep", "", "")
-    last = ""
-    for part in reversed(parts):
-        if part.strip():
-            last = part.strip()
-            break
-    if parse_chapter_field(last) is None:
-        last = ""
-    return ("video", video, last)
+    if kind == "video":
+        return ("video", video)
+    if kind == "playlist":
+        return ("playlist", "")
+    return ("keep", "")
 
 
-def strip_chapter_suffix(line):
-    parts = line.split("|")
-    last = None
-    for index in range(len(parts) - 1, -1, -1):
-        if parts[index].strip():
-            last = index
-            break
-    if last is None or parse_chapter_field(parts[last].strip()) is None:
-        return line.rstrip()
-    del parts[last]
-    return "|".join(parts).rstrip()
+def parts_without_chapters(parts):
+    """Drop a ch= field wherever it sits, and a legacy chapter field only when it is last.
+
+    Empty trailing fields are removed. An empty field in the middle stays.
+    """
+    parts = list(parts)
+    while parts and not parts[-1].strip():
+        parts.pop()
+    migrated = None
+    if parts and not is_ch_field(parts[-1]):
+        migrated = old_times(parts[-1].strip())
+        if migrated is not None:
+            parts.pop()
+            while parts and not parts[-1].strip():
+                parts.pop()
+    found = None
+    kept = []
+    for part in parts:
+        if is_ch_field(part):
+            found = ch_times(part)
+            continue
+        kept.append(part)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if found is not None:
+        return kept, found
+    return kept, migrated
 
 
-def apply_chapters(line, field):
+def join_line(parts, field):
+    while parts and not parts[-1].strip():
+        parts.pop()
+    base = "|".join(parts).rstrip()
     if not field:
-        return line
-    base = strip_chapter_suffix(line)
+        return base
+    if not base:
+        return field
     return base + " | " + field
+
+
+def fill_file(text, lookup, clear_missing):
+    """lookup(video_id) -> ('ok', field) or ('fail', '').
+
+    An ok result with an empty field means the watch page had no chapter list.
+    fail keeps an existing list. clear_missing removes it only after a real ok
+    result that found nothing.
+    """
+    newline = "\r\n" if "\r\n" in text else "\n"
+    ends_with_newline = text.endswith("\n")
+    lines = text.splitlines()
+    changed = 0
+    kept = 0
+    cleared = 0
+    for index, line in enumerate(lines):
+        kind, video = line_kind(line)
+        if kind != "video":
+            continue
+        kept_parts, existing = parts_without_chapters(line.split("|"))
+        have = existing if existing and len(existing) >= 2 else None
+        status, field = lookup(video)
+        if status == "fail":
+            chosen = format_chapters(have) if have else ""
+            if have:
+                kept += 1
+        elif field:
+            chosen = field
+        elif clear_missing:
+            chosen = ""
+            if have:
+                cleared += 1
+        else:
+            chosen = format_chapters(have) if have else ""
+            if have:
+                kept += 1
+        updated = join_line(kept_parts, chosen)
+        if updated != line.rstrip():
+            lines[index] = updated
+            changed += 1
+    body = newline.join(lines)
+    if ends_with_newline:
+        body += newline
+    return body, changed, kept, cleared
 
 
 def fetch_watch(video_id):
@@ -427,36 +538,11 @@ def fetch_watch(video_id):
     raise last
 
 
-def fill_file(text, lookup):
-    """lookup(video_id) -> chapter field or '' when the page has no times."""
-    newline = "\r\n" if "\r\n" in text else "\n"
-    ends_with_newline = text.endswith("\n")
-    lines = text.splitlines()
-    changed = 0
-    kept = 0
-    for index, line in enumerate(lines):
-        kind, video, existing = line_target(line)
-        if kind != "video":
-            continue
-        field = lookup(video)
-        if not field:
-            if existing:
-                kept += 1
-            continue
-        updated = apply_chapters(line, field)
-        if updated != line.rstrip():
-            lines[index] = updated
-            changed += 1
-    body = newline.join(lines)
-    if ends_with_newline:
-        body += newline
-    return body, changed, kept
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description="Fill YouTube chapter times in a cdrack.ini file.")
     parser.add_argument("ini", help="Path to the cdrack.ini file to read and update")
     parser.add_argument("--dry-run", action="store_true", help="Fetch and print counts without writing")
+    parser.add_argument("--clear-missing", action="store_true", help="Remove ch= when the video has no chapters")
     args = parser.parse_args(argv)
     path = args.ini
     try:
@@ -470,7 +556,7 @@ def main(argv):
     seen = set()
     playlists = 0
     for line in original.splitlines():
-        kind, video, _existing = line_target(line)
+        kind, video = line_kind(line)
         if kind == "playlist":
             playlists += 1
         elif kind == "video" and video not in seen:
@@ -488,11 +574,11 @@ def main(argv):
             chapters = chapters_from_html(html)
         except Exception as error:
             failed += 1
-            cache[video_id] = ""
+            cache[video_id] = ("fail", "")
             print("%s  failed  %s" % (video_id, error))
             continue
         field = format_chapters(chapters)
-        cache[video_id] = field
+        cache[video_id] = ("ok", field)
         if field:
             found += 1
             print("%s  %d chapters" % (video_id, len(chapters)))
@@ -500,11 +586,11 @@ def main(argv):
             print("%s  no chapters" % video_id)
 
     def lookup(video_id):
-        return cache.get(video_id, "")
+        return cache.get(video_id, ("fail", ""))
 
-    updated, changed, kept = fill_file(original, lookup)
-    print("videos %d  with chapters %d  failed %d  playlists skipped %d  lines changed %d  lines kept %d" % (
-        len(ids), found, failed, playlists, changed, kept
+    updated, changed, kept, cleared = fill_file(original, lookup, args.clear_missing)
+    print("videos %d  with chapters %d  failed %d  playlists skipped %d  lines changed %d  lines kept %d  lines cleared %d" % (
+        len(ids), found, failed, playlists, changed, kept, cleared
     ))
     if args.dry_run:
         print("dry run, file not written")
