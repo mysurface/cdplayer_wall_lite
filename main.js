@@ -1,3 +1,4 @@
+// LOFI SESSIONS 1.0.0
 import * as THREE from "three";
 
 // The plates are tight crops of the original 1408 sheet: player offset
