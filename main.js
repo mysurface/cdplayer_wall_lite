@@ -477,6 +477,171 @@ function paintPlate() {
   // The printed VISUALIZER caption sits under the glass. Cover it with
   // the same case grain from just to its left.
   if (photo) plateCtx.drawImage(photo, 168, 1224, 124, 28, 294, 1224, 124, 28);
+  paintLcd();
+}
+
+// The LCD is a low-res picture on the player plate, not a Three.js surface.
+// YouTube does not hand the page any audio, so the rabbit follows play and stop.
+const LCD_W = 96;
+const LCD_H = 36;
+const LCD_SCALE = 4;
+const lcdCanvas = document.createElement("canvas");
+lcdCanvas.width = LCD_W;
+lcdCanvas.height = LCD_H;
+const lcdCtx = lcdCanvas.getContext("2d");
+const LCD_INK = "#3e4638";
+const LCD_FONT = {
+  " ": ["...", "...", "...", "...", "..."],
+  ":": [".", "#", ".", "#", "."],
+  "-": ["...", "...", "###", "...", "..."],
+  "0": ["###", "#.#", "#.#", "#.#", "###"],
+  "1": ["##.", ".#.", ".#.", ".#.", "###"],
+  "2": ["###", "..#", "###", "#..", "###"],
+  "3": ["###", "..#", "###", "..#", "###"],
+  "4": ["#.#", "#.#", "###", "..#", "..#"],
+  "5": ["###", "#..", "###", "..#", "###"],
+  "6": ["###", "#..", "###", "#.#", "###"],
+  "7": ["###", "..#", "..#", "..#", "..#"],
+  "8": ["###", "#.#", "###", "#.#", "###"],
+  "9": ["###", "#.#", "###", "..#", "###"],
+  "T": ["###", ".#.", ".#.", ".#.", ".#."],
+  "R": ["##.", "#.#", "##.", "#.#", "#.#"],
+  "K": ["#.#", "##.", "#..", "##.", "#.#"],
+};
+const LCD_PLAY = ["#..", "##.", "###", "##.", "#.."];
+const LCD_PAUSE = ["#.#", "#.#", "#.#", "#.#", "#.#"];
+const LCD_NOTE = ["#..", "##.", ".#.", ".#.", ".##"];
+const LCD_Z = ["###", "..#", ".#.", "#..", "###"];
+const LCD_AWAKE = [
+  "......##.....##......",
+  "......##.....##......",
+  "......##.....##......",
+  "......##.....##......",
+  "....################.",
+  "...##################",
+  "...###...####...###..",
+  "...###...####...###..",
+  "...##################",
+  "...#######.##.######.",
+  "....################.",
+  ".....##############..",
+  ".....##........##....",
+];
+const LCD_ASLEEP = [
+  ".......##.......##...",
+  "......####.....####..",
+  "....################.",
+  "...##################",
+  "...##...######...###.",
+  "...##...######...###.",
+  "...##################",
+  "...########..########",
+  "....################.",
+  ".....##############..",
+];
+
+function lcdStamp(x, y, rows) {
+  for (let row = 0; row < rows.length; row += 1) {
+    const line = rows[row];
+    for (let col = 0; col < line.length; col += 1) {
+      if (line[col] === "#") lcdCtx.fillRect(x + col, y + row, 1, 1);
+    }
+  }
+}
+
+function lcdWidth(text) {
+  let width = 0;
+  for (const ch of text) {
+    const glyph = LCD_FONT[ch] || LCD_FONT[" "];
+    width += glyph[0].length + 1;
+  }
+  return Math.max(0, width - 1);
+}
+
+function lcdText(x, y, text) {
+  let cursor = x;
+  for (const ch of text) {
+    const glyph = LCD_FONT[ch] || LCD_FONT[" "];
+    lcdStamp(cursor, y, glyph);
+    cursor += glyph[0].length + 1;
+  }
+}
+
+function lcdMode() {
+  if (!loadedUrl) return "blank";
+  if (playingNow()) return "dance";
+  return "sleep";
+}
+
+// A playlist reports the song YouTube is on. A single video reports the
+// stored chapter the playhead is inside. Without either, there is no number.
+function lcdTrackNumber() {
+  if (!loadedUrl) return null;
+  if (playlistId) {
+    let at = Number.isFinite(index) && index >= 0 ? index : -1;
+    if (ytPlayer && typeof ytPlayer.getPlaylistIndex === "function") {
+      try {
+        const live = ytPlayer.getPlaylistIndex();
+        if (Number.isFinite(live) && live >= 0) at = live;
+      } catch (e) { /* the list is not in yet */ }
+    }
+    return at >= 0 ? at + 1 : null;
+  }
+  if (chapters.length >= 2) return Math.max(0, chapterAt(mediaTime())) + 1;
+  return null;
+}
+
+function paintLcd() {
+  if (!photo) return;
+  const box = ART.lcd;
+  plateCtx.drawImage(photo, box.x, box.y, box.w, box.h, box.x, box.y, box.w, box.h);
+  const mode = lcdMode();
+  const trackNo = lcdTrackNumber();
+  document.documentElement.dataset.lcd = mode;
+  document.documentElement.dataset.lcdTrack = trackNo ? String(trackNo) : "";
+  if (mode === "blank") return;
+  lcdCtx.clearRect(0, 0, LCD_W, LCD_H);
+  lcdCtx.fillStyle = LCD_INK;
+  const dancing = mode === "dance";
+  lcdStamp(3, 2, dancing ? LCD_PLAY : LCD_PAUSE);
+  if (trackNo) lcdText(12, 2, "TRK " + String(trackNo).padStart(2, "0"));
+  const clock = dancing ? lcdClock() : "----";
+  lcdText(LCD_W - 3 - lcdWidth(clock), 2, clock);
+  const now = performance.now();
+  if (dancing) {
+    const bob = Math.floor(now / 280) % 2 === 0 ? 0 : -1;
+    lcdStamp(37, 12 + bob, LCD_AWAKE);
+    const hop = Math.floor(now / 360) % 5;
+    lcdStamp(16, 12 - hop, LCD_NOTE);
+    lcdStamp(74, 10 - ((hop + 2) % 5), LCD_NOTE);
+    for (let x = 10; x < LCD_W - 10; x += 2) lcdCtx.fillRect(x, 33, 1, 1);
+    lcdCtx.fillRect(40, 33, 16, 1);
+  } else {
+    lcdStamp(37, 18, LCD_ASLEEP);
+    const rise = Math.floor(now / 500) % 6;
+    lcdStamp(68, 12 - rise, LCD_Z);
+    lcdStamp(76, 16 - ((rise + 3) % 6), LCD_Z);
+    lcdCtx.fillRect(34, 32, 28, 1);
+  }
+  const dw = LCD_W * LCD_SCALE;
+  const dh = LCD_H * LCD_SCALE;
+  const smooth = plateCtx.imageSmoothingEnabled;
+  plateCtx.imageSmoothingEnabled = false;
+  plateCtx.drawImage(
+    lcdCanvas,
+    box.x + Math.floor((box.w - dw) / 2),
+    box.y + Math.floor((box.h - dh) / 2),
+    dw,
+    dh
+  );
+  plateCtx.imageSmoothingEnabled = smooth;
+}
+
+function lcdClock() {
+  const total = Math.max(0, Math.floor(mediaTime()));
+  const minutes = Math.min(99, Math.floor(total / 60));
+  const seconds = total % 60;
+  return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
 }
 
 function applyMix() {
@@ -2520,6 +2685,7 @@ function frame(now) {
   if (seeking && library === "youtube") {
     seekMedia(mediaTime() + seeking * 8 * dt);
   }
+  paintLcd();
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
