@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- LOFI SESSIONS 1.0.0 -->
+<!-- LOFI SESSIONS 1.1.0 -->
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
@@ -443,7 +443,7 @@
     }
 
     #rack-label {
-      width: 8.5rem;
+      width: 14.5rem;
       margin: 0;
       padding: 0 0.15rem;
       border: 0;
@@ -480,8 +480,14 @@
       padding: 0.4rem;
       border: 0;
       border-radius: 3px;
-      background: linear-gradient(90deg, #e7d7bc, #f6efe2 28%, #f3ead9);
-      color: #3a2918;
+      background-color: #efe6d4;
+      background-image:
+        linear-gradient(90deg, rgba(120, 98, 74, 0.14), transparent 16%, transparent 86%, rgba(120, 98, 74, 0.1)),
+        url("/images/rack/cream-leather.jpg");
+      background-size: auto, cover;
+      background-position: center, center;
+      background-repeat: no-repeat;
+      color: #6e5b4a;
       box-shadow: 0 10px 16px rgba(36, 18, 8, 0.28);
       cursor: pointer;
       overflow: hidden;
@@ -495,14 +501,20 @@
 
     #rack-name {
       position: absolute;
+      z-index: 2;
       left: 50%;
       top: 50%;
       width: max-content;
-      max-width: calc(var(--case-h) - 16px);
+      max-width: calc(var(--case-h) - 20px);
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
       text-align: center;
+      letter-spacing: 0.03em;
+      color: #5a483a;
+      text-shadow:
+        0 -1px 1px rgba(62, 44, 30, 0.55),
+        0 1px 0 rgba(255, 250, 242, 0.45);
       transform: translate(-50%, -50%) rotate(-90deg);
     }
 
@@ -905,7 +917,7 @@
     </button>
     <div id="rack-tools" inert>
       <button id="rack-add" type="button" aria-label="Add a rack">+</button>
-      <input id="rack-label" type="text" maxlength="18" spellcheck="false" autocomplete="off" aria-label="Rack name" value="Jazz Vol.01">
+      <input id="rack-label" type="text" maxlength="28" spellcheck="false" autocomplete="off" aria-label="Rack name" value="Jazz Vol.01">
     </div>
     <div id="rack-window">
       <div id="rack-groove"></div>

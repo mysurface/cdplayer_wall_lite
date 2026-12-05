@@ -1,4 +1,4 @@
-// LOFI SESSIONS 1.0.0
+// LOFI SESSIONS 1.1.0
 import * as THREE from "three";
 
 // The plates are tight crops of the original 1408 sheet: player offset
@@ -1630,7 +1630,6 @@ function bindSlider(id, bipolar, read, write) {
   });
 }
 
-const DEFAULT_LINK = "https://www.youtube.com/playlist?list=PLYpryqQYUpeg";
 const linkField = document.getElementById("link");
 linkField.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
@@ -1640,20 +1639,23 @@ linkField.addEventListener("keydown", (event) => {
 });
 
 document.getElementById("hit-play").addEventListener("click", () => {
+  // A disc already loaded just resumes. The bar adds a disc only when its
+  // text is a new link, and only while nothing is playing.
+  if (tracks.length || playlistId) {
+    if (playingNow()) pause();
+    else {
+      broken.clear();
+      playCurrent();
+    }
+    return;
+  }
   const typed = linkField.value.trim();
-  if (typed && typed !== loadedUrl) {
-    submitLink(typed);
+  if (!typed) {
+    setNote("Paste a link");
     return;
   }
-  if (!tracks.length && !playlistId) {
-    submitLink(typed || DEFAULT_LINK);
-    return;
-  }
-  if (playingNow()) pause();
-  else {
-    broken.clear();
-    playCurrent();
-  }
+  if (discFor(typed)) loadLink(typed);
+  else submitLink(typed);
 });
 document.getElementById("hit-stop").addEventListener("click", stop);
 window.addEventListener("pagehide", rememberHere);
@@ -1673,7 +1675,7 @@ bindPress("hit-next", () => step(1), 1);
 const RACK_KEY = "cdplayer-wall-lite-rack";
 const SECTION_KEY = "cdplayer-wall-lite-section";
 const RACK_FILE = "cdrack/cdrack.ini";
-const RACK_NAME_MAX = 18;
+const RACK_NAME_MAX = 28;
 const DISC_NAME_MAX = 240;
 const RACK_FILE_MAX = 200000;
 const RACK_SECTION_MAX = 40;
@@ -1961,7 +1963,6 @@ function liftDisc() {
 
 function chooseDisc(url) {
   if (opening) return;
-  linkField.value = url;
   if (sameDisc(url, loadedUrl) && (tracks.length || playlistId)) {
     if (!playingNow()) {
       broken.clear();

@@ -2,7 +2,7 @@
 
 A wall CD player for YouTube videos and playlists. The player, the monitor, and the flip clock run in the page. The folder works on a static host. Deploy the Worker when you want a new single video to pick up chapter times.
 
-![The wall. Flip clock, monitor, player, rack, and link bar.](docs/the-wall.png)
+![The wall, with notes for dragging the devices, the rack, and the link bar.](docs/the-wall.png)
 
 ## The wall
 
