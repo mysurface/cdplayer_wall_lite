@@ -10,7 +10,7 @@
       height: 100%;
       margin: 0;
       overflow: hidden;
-      background: #5c3d28 url("images/wall/wood.jpg") left center / cover no-repeat;
+      background: var(--wall-color, #825634) var(--wall-image, url("images/wall/wall_01_wood.jpg")) left center / cover no-repeat;
     }
 
     #wall {
@@ -298,11 +298,33 @@
       color: #f4efe8;
     }
 
-    #dock::before {
-      content: ">";
+    #dock #wall-next {
       flex: none;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
       color: rgba(244, 239, 232, 0.7);
       font: 400 0.9rem/1 Consolas, "Cascadia Mono", monospace;
+      cursor: default;
+    }
+
+    #dock #wall-next:focus { outline: none; }
+
+    #dock #wall-next:focus-visible {
+      outline: 1px solid rgba(244, 239, 232, 0.7);
+      outline-offset: 2px;
+    }
+
+    #wall-name {
+      flex: none;
+      max-width: 12rem;
+      overflow: hidden;
+      color: rgba(244, 239, 232, 0.55);
+      font: 400 0.75rem/1 Consolas, "Cascadia Mono", "Microsoft JhengHei", monospace;
+      white-space: nowrap;
+      text-overflow: ellipsis;
     }
 
     #link {
@@ -945,6 +967,14 @@
       pointer-events: none;
     }
   </style>
+  <script>
+    try {
+      var savedWall = localStorage.getItem("cdplayer-wall-lite-wall");
+      if (savedWall && /^wall_[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpe?g|png|webp)$/i.test(savedWall)) {
+        document.documentElement.style.setProperty("--wall-image", "url(\"images/wall/" + savedWall + "\")");
+      }
+    } catch (e) { /* a new browser stays on Wood */ }
+  </script>
 </head>
 <body>
   <div id="wall">
@@ -1017,6 +1047,8 @@
     </div>
   </div>
   <div id="dock">
+    <button id="wall-next" type="button" aria-label="Next wall">&gt;</button>
+    <span id="wall-name" hidden></span>
     <input id="link" type="text" spellcheck="false" autocomplete="off" placeholder="Paste a YouTube link" aria-label="YouTube link" value="https://www.youtube.com/playlist?list=PLYpryqQYUpeg">
     <button id="rack-download" type="button">download</button>
     <button id="rack-upload" type="button">upload</button>

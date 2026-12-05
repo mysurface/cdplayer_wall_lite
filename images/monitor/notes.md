@@ -16,7 +16,7 @@ Scripts: build.py (player), mon.py (monitor), check.py.
 | ver2_clean_lcdgreen_alpha.png / ver2_clean_lcdgreen.png | same, but the small display is blank light LCD green (183,191,172) instead of dark |
 | monitor_clean_alpha.png | monitor, transparent, tight crop 919x517. Use this one. |
 | monitor_clean.png     | same on flat pure green (0,255,0) |
-| check.jpg             | check composite: grey (top) and images/wall/wood.jpg (bottom) |
+| check.jpg             | check composite: grey (top) and images/wall/wall_01_wood.jpg (bottom) |
 
 Key colour for the green versions: pure (0,255,0) flat, no gradient/noise.
 

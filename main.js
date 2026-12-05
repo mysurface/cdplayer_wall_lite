@@ -1691,6 +1691,9 @@ bindPress("hit-next", () => step(1), 1);
 const RACK_KEY = "cdplayer-wall-lite-rack";
 const SECTION_KEY = "cdplayer-wall-lite-section";
 const LAMP_KEY = "cdplayer-wall-lite-official";
+const WALL_KEY = "cdplayer-wall-lite-wall";
+const WALL_LIST = "images/wall/walls.ini";
+const WALL_FILE_RE = /^wall_[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpe?g|png|webp)$/i;
 const RACK_FILE = "cdrack/cdrack.ini";
 const OFFICIAL_NOTE = "cd not added to official rack.";
 const RACK_NAME_MAX = 28;
@@ -2775,8 +2778,86 @@ document.getElementById("rack-file").addEventListener("change", (event) => {
   event.target.value = "";
   uploadRack(file);
 });
+const wallNameEl = document.getElementById("wall-name");
+let walls = [];
+let wallIndex = 0;
+let wallNamed = false;
+
+function wallColor(raw) {
+  const text = String(raw || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toLowerCase() : "#825634";
+}
+
+function parseWalls(text) {
+  const list = [];
+  const seen = new Set();
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.split("|");
+    const file = (parts[0] || "").trim();
+    const name = cleanRackName(parts[1] || "");
+    if (!WALL_FILE_RE.test(file) || !name) continue;
+    const key = file.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({ file, name, color: wallColor(parts[2]) });
+    if (list.length >= 40) break;
+  }
+  return list;
+}
+
+function applyWall(wall) {
+  const root = document.documentElement;
+  root.style.setProperty("--wall-color", wall.color);
+  root.style.setProperty("--wall-image", "url(\"images/wall/" + wall.file + "\")");
+}
+
+function showWallName() {
+  const wall = walls[wallIndex];
+  if (!wall) return;
+  wallNameEl.hidden = false;
+  wallNameEl.textContent = wall.name;
+}
+
+function rememberWall() {
+  try { localStorage.setItem(WALL_KEY, walls[wallIndex].file); } catch (e) { /* the wall still changes */ }
+}
+
+async function bootWall() {
+  let text = "";
+  try {
+    const response = await fetch(WALL_LIST);
+    if (response.ok) text = await response.text();
+  } catch (e) { /* the painted wall stays */ }
+  walls = parseWalls(text);
+  if (!walls.length) return;
+  let saved = "";
+  try { saved = localStorage.getItem(WALL_KEY) || ""; } catch (e) { saved = ""; }
+  let index = walls.findIndex((wall) => wall.file.toLowerCase() === saved.toLowerCase());
+  if (index < 0) index = 0;
+  wallIndex = index;
+  applyWall(walls[index]);
+  if (saved && index === 0 && walls[0].file.toLowerCase() !== saved.toLowerCase()) rememberWall();
+}
+
+document.getElementById("wall-next").addEventListener("click", () => {
+  if (!walls.length) return;
+  // The first press of a visit only names the wall already showing.
+  if (!wallNamed) {
+    wallNamed = true;
+    showWallName();
+    return;
+  }
+  wallIndex = (wallIndex + 1) % walls.length;
+  applyWall(walls[wallIndex]);
+  rememberWall();
+  showWallName();
+});
+
 rackScale();
 bootRack();
+bootWall();
 bindSlider("hit-volume", false, () => volume, (v) => { volume = v; });
 bindSlider("hit-tone", true, () => tone, (v) => { tone = v; });
 

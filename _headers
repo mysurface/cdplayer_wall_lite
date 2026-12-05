@@ -4,3 +4,5 @@
   Cache-Control: no-cache
 /cdrack/*
   Cache-Control: no-cache
+/images/wall/walls.ini
+  Cache-Control: no-cache
