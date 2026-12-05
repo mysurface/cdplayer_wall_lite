@@ -1,6 +1,6 @@
 # LOFI SESSIONS
 
-A static wall CD player for YouTube videos and playlists. The page is hosted at [cdplayer.mysurface.workers.dev](https://cdplayer.mysurface.workers.dev). Cloudflare deploys this repo. `.assetsignore` keeps this readme out of that upload, so the site does not serve it.
+A static wall CD player for YouTube videos and playlists. The player, the monitor, and the flip clock run in the page, so the folder can sit on any static host. Run it locally, change the shelf, or extend the player.
 
 ## Run it locally
 
