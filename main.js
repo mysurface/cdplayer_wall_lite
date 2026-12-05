@@ -96,6 +96,7 @@ let discCover = "";
 let playlistId = "";
 // Chapter starts for the single video now on the spindle. Empty for a playlist.
 let chapters = [];
+const chapterMisses = new Set();
 let loadedList = "";
 let resumeJump = false;
 let playlistFails = 0;
@@ -1345,6 +1346,18 @@ async function loadLink(raw) {
   const playUrl = canonicalDiscUrl(text);
   const known = discFor(playUrl);
   chapters = !playlistId && known && Array.isArray(known.chapters) ? known.chapters : [];
+  if (!playlistId && parsed.video && chapters.length < 2 && !chapterMisses.has(parsed.video)) {
+    const fetched = await fetchChapters(parsed.video);
+    if (fetched.length >= 2) {
+      chapters = fetched;
+      if (known) {
+        known.chapters = fetched;
+        rememberRack();
+      }
+    } else {
+      chapterMisses.add(parsed.video);
+    }
+  }
   const knownThumb = known && canonicalThumb(known.thumb);
   if (knownThumb) discCover = knownThumb;
   else if (parsed.video) discCover = "https://i.ytimg.com/vi/" + parsed.video + "/hqdefault.jpg";
@@ -1371,6 +1384,7 @@ async function loadLink(raw) {
   document.documentElement.dataset.source = library;
   document.documentElement.dataset.tracks = String(tracks.length);
   document.documentElement.dataset.index = String(index);
+  document.documentElement.dataset.chapters = String(chapters.length);
   screenMode = "reading";
   showTrack();
   markRack();
@@ -2101,6 +2115,22 @@ function addRack() {
   rackLabel.select();
 }
 
+async function fetchChapters(videoId) {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || "")) return [];
+  try {
+    const response = await fetch("/api/chapters?ids=" + encodeURIComponent(videoId), {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) return [];
+    const data = await response.json();
+    const times = data && Array.isArray(data[videoId]) ? data[videoId] : null;
+    if (!times) return [];
+    return parseChapters(formatChapters(times.map((seconds) => ({ t: Number(seconds), title: "" }))));
+  } catch (e) {
+    return [];
+  }
+}
+
 async function lookupDisc(url) {
   const canonical = canonicalDiscUrl(url);
   const parsed = parseYoutube(canonical);
@@ -2136,11 +2166,17 @@ async function rememberDisc(raw) {
     return false;
   }
   const info = await lookupDisc(url);
+  const parsed = parseYoutube(url);
+  let chapterList = [];
+  if (parsed && parsed.video && !parsed.playlist) {
+    chapterList = await fetchChapters(parsed.video);
+    if (chapterList.length < 2) chapterMisses.add(parsed.video);
+  }
   section.discs.push({
     url: url,
     name: info.name || url,
     thumb: canonicalThumb(info.thumb) || "",
-    chapters: [],
+    chapters: chapterList,
   });
   if (!rememberRack()) {
     section.discs.pop();
