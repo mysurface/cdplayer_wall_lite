@@ -1,5 +1,7 @@
 cache/
 __pycache__/
 PLAN.md
+ROADMAP.md
 .api
 .dev.vars
+.wrangler/
