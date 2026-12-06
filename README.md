@@ -1,4 +1,4 @@
-# LOFI SESSIONS
+# CD SESSIONS
 
 A wall CD player for YouTube videos and playlists. The player, the monitor, and the flip clock run in the page. The folder works on a static host. Deploy the Worker when you want a new single video to pick up chapter times.
 
