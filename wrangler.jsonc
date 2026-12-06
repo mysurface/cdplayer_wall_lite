@@ -1,8 +1,11 @@
 {
   // YOUTUBE_API_KEY is a Worker secret. It is not stored in this file.
+  // REMOTE_RACK_ENABLED and CHAPTERS_ENABLED are plain dashboard variables.
+  // keep_vars leaves those dashboard values in place on deploy.
   "name": "cdplayer",
   "main": "worker/index.js",
   "compatibility_date": "2026-12-05",
+  "keep_vars": true,
   "assets": {
     "directory": ".",
     "binding": "ASSETS",

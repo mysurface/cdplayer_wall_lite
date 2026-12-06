@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- CD SESSIONS 1.2.0 -->
+<!-- CD SESSIONS 1.3.0 -->
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
@@ -372,6 +372,36 @@
     }
 
     #link-note:empty { display: none; }
+
+    #rack-page-title {
+      flex: none;
+      max-width: 14rem;
+      overflow: hidden;
+      color: rgba(244, 239, 232, 0.72);
+      font: 400 0.75rem/1 Consolas, "Cascadia Mono", "Microsoft JhengHei", monospace;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    #share-status {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 2rem;
+      z-index: 5;
+      margin: 0;
+      padding: 0.4rem 0.85rem;
+      background: rgba(18, 12, 8, 0.88);
+      color: #f4efe8;
+      font: 400 0.8rem/1.4 Consolas, "Cascadia Mono", "Microsoft JhengHei", monospace;
+    }
+
+    #share-status[hidden] { display: none; }
+
+    #share-status a {
+      margin-left: 0.75rem;
+      color: #f4efe8;
+    }
 
     #yt {
       position: absolute;
@@ -1046,11 +1076,17 @@
       </div>
     </div>
   </div>
+  <p id="share-status" hidden>
+    <span id="share-status-text"></span>
+    <a id="share-home" href="./">Open default player</a>
+  </p>
   <div id="dock">
     <button id="wall-next" type="button" aria-label="Next wall">&gt;</button>
     <span id="wall-name" hidden></span>
+    <span id="rack-page-title" hidden></span>
     <input id="link" type="text" spellcheck="false" autocomplete="off" placeholder="Paste a YouTube link" aria-label="YouTube link" value="https://www.youtube.com/playlist?list=PLYpryqQYUpeg">
     <button id="rack-download" type="button">download</button>
+    <button id="rack-share" type="button" hidden>Copy share link</button>
     <button id="rack-upload" type="button">upload</button>
     <input id="rack-file" type="file" accept=".ini,.txt,text/plain" hidden>
     <p id="link-note"></p>

@@ -1,4 +1,4 @@
-// CD SESSIONS 1.2.0
+// CD SESSIONS 1.3.0
 import * as THREE from "three";
 
 // The plates are tight crops of the original 1408 sheet: player offset
@@ -1763,6 +1763,11 @@ let official = [];
 let userRacks = [];
 let officialOn = true;
 let placeholder = null;
+let sharedMode = false;
+let sharedSections = [];
+let rackSettings = null;
+let chaptersEnabled = true;
+let configPromise = null;
 let sections = [];
 let sectionIndex = 0;
 let openSlot = null;
@@ -2009,7 +2014,7 @@ function showSection() {
   const section = sections[sectionIndex];
   const name = cleanRackName(section.name) || "Rack";
   section.name = name;
-  const kind = section.user ? "USER" : "OFFICIAL";
+  const kind = sharedMode ? "SHARED" : (section.user ? "USER" : "OFFICIAL");
   rackName.textContent = name;
   rackVol.textContent = "";
   rackKind.textContent = kind;
@@ -2020,7 +2025,9 @@ function showSection() {
   rackLamp.setAttribute("aria-label", officialOn ? "Hide official racks" : "Show official racks");
   rackLabel.hidden = !section.user;
   if (document.activeElement !== rackLabel) rackLabel.value = name;
-  try { localStorage.setItem(SECTION_KEY, (section.user ? "user\n" : "official\n") + name); } catch (e) { /* the shelf still changes */ }
+  if (!sharedMode) {
+    try { localStorage.setItem(SECTION_KEY, (section.user ? "user\n" : "official\n") + name); } catch (e) { /* the shelf still changes */ }
+  }
   closeCase();
   hideTitle();
   closeAsk();
@@ -2060,6 +2067,7 @@ let rackHoldTimer = 0;
 let suppressCardClick = false;
 
 function showRackTools() {
+  if (sharedMode) return;
   clearTimeout(rackToolsTimer);
   rackTools.inert = false;
   rackTools.classList.add("open");
@@ -2114,6 +2122,7 @@ rackCard.addEventListener("click", (event) => {
   showSection();
 });
 rackLamp.addEventListener("click", () => {
+  if (sharedMode) return;
   const current = sections[sectionIndex];
   officialOn = !officialOn;
   try { localStorage.setItem(LAMP_KEY, officialOn ? "on" : "off"); } catch (e) { /* the lamp still moves */ }
@@ -2220,17 +2229,158 @@ function formatChapters(list) {
   return parseChapters(field).length === stamps.length ? field : "";
 }
 
-function parseRack(text) {
+const DRIVE_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const TITLE_MAX = 80;
+
+function blockedIpv4(host) {
+  const parts = host.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part > 255)) return true;
+  const a = parts[0];
+  const b = parts[1];
+  const c = parts[2];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function publicIpv6(host) {
+  const text = host.toLowerCase();
+  if (!/^[0-9a-f:]+$/.test(text)) return false;
+  if (text === "::" || text === "::1") return false;
+  if (/^fe[89ab]/.test(text)) return false;
+  if (text.startsWith("fc") || text.startsWith("fd") || text.startsWith("ff")) return false;
+  if (text.includes("ffff:") || text.includes(".")) return false;
+  return true;
+}
+
+function loopbackHost(hostname) {
+  let host = String(hostname || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!host || host.includes("%")) return false;
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  const parts = host.split(".").map((part) => Number(part));
+  return parts.length === 4 && parts.every((part) => Number.isInteger(part) && part <= 255) && parts[0] === 127;
+}
+
+function shareHostOk(hostname) {
+  return loopbackHost(hostname) || publicHost(hostname);
+}
+
+function publicHost(hostname) {
+  let host = String(hostname || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!host || host.includes("%")) return false;
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  if (!host) return false;
+  if (host.includes(":")) return publicIpv6(host);
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return !blockedIpv4(host);
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".localdomain") ||
+    host.endsWith(".arpa") ||
+    host === "metadata.google.internal" ||
+    host === "metadata.google.com"
+  ) return false;
+  if (!/^[a-z0-9.-]+$/.test(host) || host.startsWith(".") || host.includes("..")) return false;
+  const labels = host.split(".");
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!label || label.length > 63 || label.startsWith("-") || label.endsWith("-")) return false;
+  }
+  return true;
+}
+
+function safePath(pathname) {
+  const parts = String(pathname || "").split("/").filter((part) => part !== "");
+  if (parts.length > 40) return "";
+  const out = [];
+  for (const part of parts) {
+    if (part.length > 240) return "";
+    let decoded = "";
+    try { decoded = decodeURIComponent(part); } catch (e) { return ""; }
+    if (!decoded || decoded === "." || decoded === "..") return "";
+    if (/[\u0000-\u001F\u007F\\"'<>]/.test(decoded) || decoded.includes("/")) return "";
+    out.push(encodeURIComponent(decoded));
+  }
+  return "/" + out.join("/");
+}
+
+function safeQuery(search) {
+  if (!search) return "";
+  let params;
+  try { params = new URLSearchParams(search); } catch (e) { return null; }
+  const out = new URLSearchParams();
+  for (const [key, value] of params.entries()) {
+    if (!key || key.length > 200 || value.length > 2000) return null;
+    if (/[\u0000-\u001F\u007F"'<>\\]/.test(key) || /[\u0000-\u001F\u007F"'<>\\]/.test(value)) return null;
+    out.append(key, value);
+  }
+  const text = out.toString();
+  if (text.length > 3000) return null;
+  return text;
+}
+
+function shareableUrl(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text.length > 4000) return "";
+  if (/[\u0000-\u001F\u007F\s"'<>\\]/.test(text) || text.includes("%00")) return "";
+  try {
+    const url = new URL(text);
+    if (url.username || url.password || url.port === "0") return "";
+    const host = url.hostname.replace(/\.+$/, "").toLowerCase();
+    const scheme = url.protocol === "https:" ? "https:" : (url.protocol === "http:" && loopbackHost(host) ? "http:" : "");
+    if (!scheme || !shareHostOk(host)) return "";
+    const path = safePath(url.pathname);
+    if (!path) return "";
+    const query = safeQuery(url.search);
+    if (query == null) return "";
+    const name = host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host;
+    const port = url.port ? ":" + url.port : "";
+    return scheme + "//" + name + port + path + (query ? "?" + query : "");
+  } catch (e) {
+    return "";
+  }
+}
+
+function driveFileId(url) {
+  const parts = url.pathname.split("/").filter(Boolean);
+  const at = parts.indexOf("d");
+  if (at > 0 && parts[at - 1] === "file" && DRIVE_ID_RE.test(parts[at + 1] || "")) return parts[at + 1];
+  const id = url.searchParams.get("id") || "";
+  return DRIVE_ID_RE.test(id) ? id : "";
+}
+
+function parseRackDocument(text) {
   const source = String(text || "").replace(/^\uFEFF/, "").slice(0, RACK_FILE_MAX);
   const list = [];
+  const settings = {};
   let section = null;
+  let inSettings = false;
   let total = 0;
   for (const raw of source.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
     const header = line.match(/^\[(.+)\]$/);
     if (header) {
-      const name = cleanRackName(header[1]);
+      const rawName = header[1].trim();
+      if (rawName.startsWith("@")) {
+        inSettings = rawName.toLowerCase() === "@settings";
+        section = null;
+        continue;
+      }
+      inSettings = false;
+      const name = cleanRackName(rawName);
       if (!name) {
         section = null;
         continue;
@@ -2248,7 +2398,16 @@ function parseRack(text) {
       list.push(section);
       continue;
     }
-    if (!section || section.discs.length >= RACK_DISC_MAX || total >= RACK_DISC_TOTAL) continue;
+    if (inSettings || !section) {
+      const eq = line.indexOf("=");
+      if (eq > 0) {
+        const key = line.slice(0, eq).trim().toLowerCase();
+        const value = line.slice(eq + 1).trim();
+        if (key === "title" || key === "wall") settings[key] = value;
+      }
+      continue;
+    }
+    if (section.discs.length >= RACK_DISC_MAX || total >= RACK_DISC_TOTAL) continue;
     // Chapters are only a last field that starts with ch=. Anything else
     // stays in the name, so a title full of clock times is not a chapter list.
     const parts = line.split("|").map((part) => part.trim()).filter((part) => part !== "");
@@ -2278,16 +2437,28 @@ function parseRack(text) {
     });
     total += 1;
   }
-  return list;
+  return { sections: list, settings };
 }
 
-function serializeRack(list) {
+function parseRack(text) {
+  return parseRackDocument(text).sections;
+}
+
+function serializeRack(list, settings) {
   const lines = [
     "# url | name | thumbnail url | chapters",
     "# The name may itself contain \" | \". The thumbnail is the last field that starts with http.",
     "# Chapters are optional and come last: ch=0:00,9:34,11:52",
     "",
   ];
+  const title = settings ? plainText(settings.title || "", TITLE_MAX) : "";
+  const wall = settings ? shareableUrl(settings.wall || "") : "";
+  if (title || wall) {
+    lines.push("[@settings]");
+    if (title) lines.push("title = " + title);
+    if (wall) lines.push("wall = " + wall);
+    lines.push("");
+  }
   for (const section of list) {
     const name = cleanRackName(section.name);
     if (!name) continue;
@@ -2318,6 +2489,10 @@ function userDiscCount() {
 }
 
 function rebuildSections() {
+  if (sharedMode) {
+    sections = sharedSections.slice();
+    return;
+  }
   const next = [];
   if (officialOn) {
     for (const section of official) next.push(section);
@@ -2351,6 +2526,7 @@ function adoptUser(section) {
 }
 
 function rememberRack() {
+  if (sharedMode) return true;
   try {
     localStorage.setItem(RACK_KEY, serializeRack(userRacks));
     return true;
@@ -2396,6 +2572,7 @@ function renameRack(raw) {
 }
 
 function addRack() {
+  if (sharedMode) return;
   const existing = userRacks.find((section) => section.name.toLowerCase() === "new")
     || (placeholder && placeholder.name.toLowerCase() === "new" ? placeholder : null);
   if (existing) {
@@ -2425,8 +2602,32 @@ function addRack() {
   rackLabel.select();
 }
 
+function playerConfig() {
+  if (!configPromise) {
+    configPromise = (async () => {
+      try {
+        const response = await fetch("/api/config", {
+          cache: "no-store",
+          credentials: "omit",
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!response.ok) return { ok: false };
+        const data = await response.json();
+        if (!data || typeof data.remoteRack !== "boolean" || typeof data.chapters !== "boolean") return { ok: false };
+        chaptersEnabled = data.chapters;
+        return { ok: true, remoteRack: data.remoteRack, chapters: data.chapters };
+      } catch (e) {
+        return { ok: false };
+      }
+    })();
+  }
+  return configPromise;
+}
+
 async function fetchChapters(videoId) {
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || "")) return [];
+  await playerConfig();
+  if (!chaptersEnabled) return [];
   try {
     const response = await fetch("/api/chapters?ids=" + encodeURIComponent(videoId), {
       signal: AbortSignal.timeout(8000),
@@ -2471,7 +2672,7 @@ async function rememberDisc(raw) {
   const section = sections[sectionIndex];
   if (!section) return false;
   if (!section.user) {
-    lockNote(OFFICIAL_NOTE);
+    lockNote(sharedMode ? "cd not added to this rack." : OFFICIAL_NOTE);
     return true;
   }
   if (section.discs.some((disc) => sameDisc(disc.url, url))) return true;
@@ -2583,11 +2784,13 @@ function applyShippedChapters(local, shipped) {
 }
 
 function downloadRack() {
-  const list = userRacks.length ? userRacks : (placeholder ? [placeholder] : []);
-  const blob = new Blob([serializeRack(list)], { type: "text/plain;charset=utf-8" });
+  const list = sharedMode
+    ? sharedSections
+    : (userRacks.length ? userRacks : (placeholder ? [placeholder] : []));
+  const blob = new Blob([serializeRack(list, sharedMode ? rackSettings : null)], { type: "text/plain;charset=utf-8" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = "cdrack-user.ini";
+  link.download = sharedMode ? "cdrack.ini" : "cdrack-user.ini";
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -2595,7 +2798,7 @@ function downloadRack() {
 }
 
 function uploadRack(file) {
-  if (!file) return;
+  if (sharedMode || !file) return;
   if (file.size > RACK_FILE_MAX) {
     setNote("That rack file is too large.");
     return;
@@ -2632,16 +2835,178 @@ function uploadRack(file) {
   reader.readAsText(file);
 }
 
+function cdrackParam() {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("cdrack")) return null;
+  return shareableUrl(String(params.get("cdrack") || "").trim());
+}
+
+function defaultPlayerHref() {
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.hash = "";
+  return url.pathname || "/";
+}
+
+function showSharedMessage(message) {
+  const text = document.getElementById("share-status-text");
+  text.textContent = message;
+  document.getElementById("share-status").hidden = false;
+  rackGroove.replaceChildren();
+  rackName.textContent = "";
+  rackKind.textContent = "";
+  rackVol.textContent = "";
+  rackCard.classList.remove("user");
+  rackCard.title = message;
+  rackCard.setAttribute("aria-label", message);
+  sections = [];
+}
+
+function enterSharedMode() {
+  sharedMode = true;
+  document.getElementById("rack-upload").hidden = true;
+  document.getElementById("rack-share").hidden = false;
+  rackLamp.hidden = true;
+  document.getElementById("share-home").href = defaultPlayerHref();
+}
+
+function htmlPayload(text) {
+  const head = String(text || "").replace(/^\uFEFF/, "").trim().slice(0, 64).toLowerCase();
+  return head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("<head") || head.startsWith("<body");
+}
+
+async function readRackBody(response) {
+  if (!response || !response.ok) return "";
+  if (response.url) {
+    try {
+      const finalUrl = new URL(response.url, window.location.href);
+      const fromWorker = finalUrl.origin === window.location.origin && finalUrl.pathname === "/api/rack";
+      if (!fromWorker && !shareableUrl(finalUrl.toString())) return "";
+    } catch (e) {
+      return "";
+    }
+  }
+  const type = String(response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (type === "text/html" || type === "application/xhtml+xml") return "";
+  const length = Number(response.headers.get("content-length"));
+  if (Number.isFinite(length) && length > RACK_FILE_MAX) return "";
+  const text = await response.text();
+  if (!text || text.length > RACK_FILE_MAX || htmlPayload(text)) return "";
+  return text;
+}
+
+async function fetchSharedText(raw) {
+  const share = shareableUrl(raw);
+  if (!share) return { error: "bad" };
+  let driveFile = false;
+  try {
+    const parsed = new URL(share);
+    driveFile = parsed.hostname.toLowerCase().replace(/^www\./, "") === "drive.google.com" && Boolean(driveFileId(parsed));
+  } catch (e) { driveFile = false; }
+  if (!driveFile) {
+    try {
+      const response = await fetch(share, {
+        credentials: "omit",
+        redirect: "follow",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(8000),
+      });
+      const text = await readRackBody(response);
+      if (text) return { text };
+    } catch (e) { /* a host that blocks the browser is loaded through the Worker */ }
+  }
+  let response;
+  try {
+    response = await fetch("/api/rack?url=" + encodeURIComponent(share), {
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch (e) {
+    return { error: "load" };
+  }
+  if (response.status === 503) {
+    let data = null;
+    try { data = await response.json(); } catch (e) { data = null; }
+    if (data && data.error === "disabled") return { error: "disabled" };
+    return { error: "load" };
+  }
+  const text = await readRackBody(response);
+  if (!text) return { error: "load" };
+  return { text };
+}
+
+function buildShareLink() {
+  const share = shareableUrl(cdrackParam() || "");
+  if (!share) return "";
+  const page = new URL(window.location.href);
+  const next = new URL(page.origin + page.pathname);
+  next.searchParams.set("cdrack", share);
+  return next.toString();
+}
+
+async function bootSharedRack(raw) {
+  enterSharedMode();
+  const config = await playerConfig();
+  if (!config.ok) {
+    showSharedMessage("This rack couldn't be loaded");
+    return;
+  }
+  if (!config.remoteRack) {
+    showSharedMessage("Shared racks are turned off right now");
+    return;
+  }
+  const loaded = await fetchSharedText(raw);
+  if (loaded.error === "disabled") {
+    showSharedMessage("Shared racks are turned off right now");
+    return;
+  }
+  if (!loaded.text) {
+    showSharedMessage("This rack couldn't be loaded");
+    return;
+  }
+  const doc = parseRackDocument(loaded.text);
+  const title = plainText(doc.settings.title || "", TITLE_MAX);
+  const wall = shareableUrl(doc.settings.wall || "");
+  if (!doc.sections.length && !title && !wall) {
+    showSharedMessage("This rack couldn't be loaded");
+    return;
+  }
+  sharedSections = doc.sections;
+  sharedSections.forEach((section) => { section.user = false; });
+  rebuildSections();
+  sectionIndex = 0;
+  if (sections.length) showSection();
+  else {
+    rackGroove.replaceChildren();
+    rackName.textContent = title || "Rack";
+    rackKind.textContent = "SHARED";
+    rackCard.title = title || "Shared rack";
+    rackCard.setAttribute("aria-label", title || "Shared rack");
+  }
+  applyRackSettings(doc.settings);
+}
+
 async function bootRack() {
+  const shared = cdrackParam();
+  if (shared != null) {
+    await bootSharedRack(shared);
+    return;
+  }
   let stored = "";
   try { stored = localStorage.getItem(RACK_KEY) || ""; } catch (e) { stored = ""; }
   try { officialOn = localStorage.getItem(LAMP_KEY) !== "off"; } catch (e) { officialOn = true; }
   userRacks = stored.trim() ? parseRack(migrateLegacyChapters(stored)) : [];
   userRacks.forEach((section) => { section.user = true; });
   official = [];
+  let shippedSettings = null;
   try {
     const response = await fetch(RACK_FILE);
-    if (response.ok) official = parseRack(await response.text());
+    if (response.ok) {
+      const doc = parseRackDocument(migrateLegacyChapters(await response.text()));
+      official = doc.sections;
+      shippedSettings = doc.settings;
+    }
   } catch (e) { /* a saved shelf still opens */ }
   official.forEach((section) => { section.user = false; });
   if (official.length) applyShippedChapters(userRacks, official);
@@ -2654,6 +3019,7 @@ async function bootRack() {
   }
   sectionIndex = index >= 0 ? index : 0;
   showSection();
+  if (shippedSettings) applyRackSettings(shippedSettings);
 }
 
 function deleteOpenRack() {
@@ -2778,6 +3144,26 @@ document.getElementById("rack-file").addEventListener("change", (event) => {
   event.target.value = "";
   uploadRack(file);
 });
+document.getElementById("rack-share").addEventListener("click", async () => {
+  const link = buildShareLink();
+  if (!link) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(link);
+      setNote("Share link copied.");
+      return;
+    }
+  } catch (e) { /* the older copy path is the fallback */ }
+  const field = document.createElement("textarea");
+  field.value = link;
+  field.setAttribute("readonly", "");
+  document.body.appendChild(field);
+  field.select();
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch (e) { copied = false; }
+  field.remove();
+  setNote(copied ? "Share link copied." : "Could not copy the share link.");
+});
 const wallNameEl = document.getElementById("wall-name");
 let walls = [];
 let wallIndex = 0;
@@ -2807,7 +3193,81 @@ function parseWalls(text) {
   return list;
 }
 
+let settingsWallOn = false;
+let wallRequest = 0;
+let wallTexture = null;
+
+function cssQuotedUrl(href) {
+  const text = String(href || "");
+  if (!text || text.length > 2500 || /[\u0000-\u0020"'\\<>]/.test(text)) return "";
+  let direct = false;
+  let proxied = false;
+  try {
+    direct = shareableUrl(text) === text;
+    if (text.startsWith("/api/image?url=")) {
+      proxied = shareableUrl(decodeURIComponent(text.slice("/api/image?url=".length))) !== "";
+    }
+  } catch (e) {
+    return "";
+  }
+  if (!direct && !proxied) return "";
+  return 'url("' + text + '")';
+}
+
+function wallFetchUrl(href) {
+  const share = shareableUrl(href);
+  if (!share) return "";
+  return "/api/image?url=" + encodeURIComponent(share);
+}
+
+function loadSettingsWall(href) {
+  const target = wallFetchUrl(href);
+  if (!target) return;
+  const token = ++wallRequest;
+  const loader = new THREE.TextureLoader();
+  loader.setCrossOrigin("anonymous");
+  loader.load(target, (texture) => {
+    if (token !== wallRequest) {
+      texture.dispose();
+      return;
+    }
+    const image = texture.image;
+    if (!image || !image.width || !image.height) {
+      texture.dispose();
+      return;
+    }
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    const quoted = cssQuotedUrl(target);
+    if (!quoted) {
+      texture.dispose();
+      return;
+    }
+    settingsWallOn = true;
+    document.documentElement.style.setProperty("--wall-image", quoted);
+    if (wallTexture) wallTexture.dispose();
+    wallTexture = texture;
+  }, undefined, () => {
+    // A wall that will not load leaves the painted wall in place.
+  });
+}
+
+function applyRackSettings(settings) {
+  if (!settings) return;
+  const title = plainText(settings.title || "", TITLE_MAX);
+  const wall = shareableUrl(settings.wall || "");
+  rackSettings = { title: title, wall: wall };
+  if (title) {
+    document.title = title;
+    const el = document.getElementById("rack-page-title");
+    el.textContent = title;
+    el.hidden = false;
+  }
+  if (wall) loadSettingsWall(wall);
+}
+
 function applyWall(wall) {
+  if (settingsWallOn) return;
   const root = document.documentElement;
   root.style.setProperty("--wall-color", wall.color);
   root.style.setProperty("--wall-image", "url(\"images/wall/" + wall.file + "\")");
@@ -2843,6 +3303,16 @@ async function bootWall() {
 
 document.getElementById("wall-next").addEventListener("click", () => {
   if (!walls.length) return;
+  if (settingsWallOn) {
+    wallRequest += 1;
+    settingsWallOn = false;
+    wallNamed = true;
+    wallIndex = (wallIndex + 1) % walls.length;
+    applyWall(walls[wallIndex]);
+    rememberWall();
+    showWallName();
+    return;
+  }
   // The first press of a visit only names the wall already showing.
   if (!wallNamed) {
     wallNamed = true;
@@ -2855,6 +3325,7 @@ document.getElementById("wall-next").addEventListener("click", () => {
   showWallName();
 });
 
+playerConfig();
 rackScale();
 bootRack();
 bootWall();

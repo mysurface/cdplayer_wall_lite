@@ -1,5 +1,11 @@
 # Releases
 
+## 1.3.0
+
+A link with `?cdrack=` opens that rack file instead of the official shelf. The file can be a public https address, a Google Drive share link, including `?usp=drive_link`, or `http://localhost` or `http://127.0.0.1` while you run the player yourself. The card says SHARED. Upload and the lamp stay hidden, and Copy share link copies the address. Download writes `cdrack.ini`. If the file cannot be loaded, the page says so and offers Open default player. It does not switch back to the official rack.
+
+A rack file may begin with `[@settings]`. `title` becomes the page title. `wall` is an https image, and it is used when the file is a jpeg, png, gif, or webp. The file is read as plain text. Shelf names, disc names, and the title are shown as text, and a disc line has to be a YouTube link. An HTML page is refused. A private-network, link-local, or metadata address is refused. Shared racks and chapter lookup each have a dashboard switch, `REMOTE_RACK_ENABLED` and `CHAPTERS_ENABLED`. Only the value `true` turns a switch on.
+
 ## 1.2.0
 
 The lamp on the leather card shows or hides every official rack. The card says OFFICIAL or USER, and this browser remembers the lamp. Official racks are read from the shipped file each visit. Racks you add stay in this browser, and a download of them is `cdrack-user.ini`. Upload replaces your racks. The official shelf stays as shipped. A link pasted on an official rack still plays, and the bar says it was not added. A rack you made can be renamed or deleted. An empty rack named New remains when nothing else would show. A shelf already saved in the browser becomes racks you made, so an official name can appear twice until that copy is deleted.
