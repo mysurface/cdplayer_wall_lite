@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT - Copyright (c) 2026 Ong Hean Kuan (mysurface)
 // Chapter times and shared racks. The YouTube key is env.YOUTUBE_API_KEY, a Worker secret.
 // REMOTE_RACK_ENABLED and CHAPTERS_ENABLED are plain dashboard variables.
 // Only the exact value "true" (trimmed, any case) turns a switch on.

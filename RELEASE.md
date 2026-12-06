@@ -1,5 +1,9 @@
 # Releases
 
+## 1.4.0
+
+On a phone or a portrait tablet, the monitor, the clock, and the player stack in one centred column, and the rack sits below in shelf rows. Nothing drags in that layout. A tap on a disc plays it and scrolls back up to the player. The link bar folds into one icon and opens when it is tapped. Every control has at least a 44 by 44 touch area, and on a touch screen in the desktop layout the spines are at least 32 px wide. The monitor now starts on, unless you turned it off before. The code is under the MIT License.
+
 ## 1.3.0
 
 A link with `?cdrack=` opens that rack file instead of the official shelf. The file can be a public https address, a Google Drive share link, including `?usp=drive_link`, or `http://localhost` or `http://127.0.0.1` while you run the player yourself. The card says SHARED. Upload and the lamp stay hidden, and Copy share link copies the address. Download writes `cdrack.ini`. If the file cannot be loaded, the page says so and offers Open default player. It does not switch back to the official rack.

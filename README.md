@@ -130,3 +130,9 @@ Open http://localhost:8787/.
 `videos.list` costs 1 unit per request. The default quota is 10,000 units a day. The page sends one video id at a time, and only when a single video has no saved times.
 
 `.assetsignore` keeps `README.md`, `RELEASE.md`, `VERSION`, `docs/`, `utils/`, `.api`, `.dev.vars`, `worker/`, and `wrangler.jsonc` out of the static upload. The Worker still runs from `worker/index.js`.
+
+## License
+
+The code is under the [MIT License](LICENSE). Copyright (c) 2026 Ong Hean Kuan (mysurface). You may use, copy, change, and share it, including for commercial use, as long as you keep the copyright notice.
+
+Videos, thumbnails, and song titles in the rack belong to their respective owners and are not covered by this license.

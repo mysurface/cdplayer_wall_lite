@@ -1,4 +1,5 @@
-// CD SESSIONS 1.3.0
+// SPDX-License-Identifier: MIT - Copyright (c) 2026 Ong Hean Kuan (mysurface)
+// CD SESSIONS 1.4.0
 import * as THREE from "three";
 
 // The plates are tight crops of the original 1408 sheet: player offset
