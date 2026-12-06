@@ -1737,8 +1737,16 @@ const RACK_DISC_MAX = 120;
 const RACK_DISC_TOTAL = 600;
 const CHAPTER_MAX = 40;
 
-function parseYoutube(raw) {
+function extractYoutubeUrl(raw) {
   const text = String(raw || "").trim();
+  if (!text) return "";
+  if (text.length <= 2000 && !/[\u0000-\u0020"'\\<>]/.test(text)) return text;
+  const found = text.match(/https?:\/\/(?:www\.)?(?:youtu\.be\/|[A-Za-z0-9.-]*youtube(?:-nocookie)?\.com\/)[^\s"'<>]+/i);
+  return found ? found[0].replace(/[.,);\]]+$/, "") : "";
+}
+
+function parseYoutube(raw) {
+  const text = extractYoutubeUrl(raw);
   if (!text || text.length > 2000 || /[\u0000-\u0020"'\\<>]/.test(text)) return null;
   try {
     const url = new URL(text);
@@ -2235,16 +2243,39 @@ window.addEventListener("scroll", () => {
 (function bindDockToggle() {
   const dockEl = document.getElementById("dock");
   const toggle = document.getElementById("dock-toggle");
-  if (!dockEl || !toggle) return;
+  const addBtn = document.getElementById("link-add");
+  const field = document.getElementById("link");
+  if (!dockEl || !toggle || !field) return;
   const setOpen = (open) => {
     dockEl.classList.toggle("open", open);
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
   };
+  const submitAndFold = () => {
+    submitLink(field.value);
+    if (stackedQuery.matches) {
+      setOpen(false);
+      field.blur();
+    }
+  };
   toggle.addEventListener("click", () => setOpen(!dockEl.classList.contains("open")));
-  document.addEventListener("pointerdown", (event) => {
-    if (dockEl.classList.contains("open") && !dockEl.contains(event.target)) setOpen(false);
+  if (addBtn) addBtn.addEventListener("click", submitAndFold);
+  // Close on click, not pointerdown: the iOS Paste menu sits outside the
+  // bar, and folding on pointerdown hid the field before the URL landed.
+  // Stay open while the field is focused so a paste can finish.
+  document.addEventListener("click", (event) => {
+    if (!stackedQuery.matches || !dockEl.classList.contains("open")) return;
+    if (dockEl.contains(event.target)) return;
+    if (document.activeElement === field) return;
+    setOpen(false);
   });
-  document.getElementById("link").addEventListener("keydown", (event) => {
+  field.addEventListener("paste", (event) => {
+    const clip = event.clipboardData && event.clipboardData.getData("text");
+    const url = canonicalDiscUrl(clip || "");
+    if (!url) return;
+    event.preventDefault();
+    field.value = url;
+  });
+  field.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && stackedQuery.matches) {
       setOpen(false);
       event.target.blur();
