@@ -1725,6 +1725,8 @@ const RACK_KEY = "cdplayer-wall-lite-rack";
 const SECTION_KEY = "cdplayer-wall-lite-section";
 const LAMP_KEY = "cdplayer-wall-lite-official";
 const WALL_KEY = "cdplayer-wall-lite-wall";
+const USER_SETTINGS_KEY = "cdplayer-wall-lite-user-settings";
+const WALL_OVERRIDE_KEY = "cdplayer-wall-lite-wall-override";
 const WALL_LIST = "images/wall/walls.ini";
 const WALL_FILE_RE = /^wall_[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpe?g|png|webp)$/i;
 const RACK_FILE = "cdrack/cdrack.ini";
@@ -2341,6 +2343,7 @@ function formatChapters(list) {
 
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const TITLE_MAX = 80;
+const DEFAULT_TITLE = "CD SESSIONS";
 
 function blockedIpv4(host) {
   const parts = host.split(".").map((part) => Number(part));
@@ -2568,6 +2571,16 @@ function serializeRack(list, settings) {
     if (title) lines.push("title = " + title);
     if (wall) lines.push("wall = " + wall);
     lines.push("");
+  } else {
+    // Keep the same commented example the shipped cdrack.ini has.
+    lines.splice(3, 0,
+      "#",
+      "# Uncomment these three lines to set the page title and the wall.",
+      "# wall is any public https image. A Drive link may include ?usp=drive_link.",
+      "# [@settings]",
+      "# title = Summer's picks",
+      "# wall = https://drive.google.com/file/d/FILE_ID/view",
+    );
   }
   for (const section of list) {
     const name = cleanRackName(section.name);
@@ -2897,7 +2910,8 @@ function downloadRack() {
   const list = sharedMode
     ? sharedSections
     : (userRacks.length ? userRacks : (placeholder ? [placeholder] : []));
-  const blob = new Blob([serializeRack(list, sharedMode ? rackSettings : null)], { type: "text/plain;charset=utf-8" });
+  const settings = sharedMode ? rackSettings : (readUserSettings() || null);
+  const blob = new Blob([serializeRack(list, settings)], { type: "text/plain;charset=utf-8" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = sharedMode ? "cdrack.ini" : "cdrack-user.ini";
@@ -2915,7 +2929,8 @@ function uploadRack(file) {
   }
   const reader = new FileReader();
   reader.onload = () => {
-    const parsed = parseRack(migrateLegacyChapters(String(reader.result || "")));
+    const doc = parseRackDocument(migrateLegacyChapters(String(reader.result || "")));
+    const parsed = doc.sections;
     if (!parsed.length) {
       setNote("That rack file could not be read.");
       return;
@@ -2929,6 +2944,17 @@ function uploadRack(file) {
     if (!rememberRack()) {
       userRacks = previous;
       return;
+    }
+    const title = plainText(doc.settings.title || "", TITLE_MAX);
+    const wall = shareableUrl(doc.settings.wall || "");
+    if (title || wall) {
+      writeUserSettings({ title, wall });
+      if (wall) setWallOverride(false);
+      applyUserSettings({ title, wall });
+    } else {
+      writeUserSettings(null);
+      setWallOverride(false);
+      applyUserSettings(null);
     }
     rebuildSections();
     let index = -1;
@@ -3129,7 +3155,12 @@ async function bootRack() {
   }
   sectionIndex = index >= 0 ? index : 0;
   showSection();
-  if (shippedSettings) applyRackSettings(shippedSettings);
+  const userSettings = readUserSettings();
+  if (userSettings) {
+    applyUserSettings(userSettings, { skipWall: !!(userSettings.wall && wallOverrideOn()) });
+  } else if (userSettings === undefined && shippedSettings) {
+    applyRackSettings(shippedSettings);
+  }
 }
 
 function deleteOpenRack() {
@@ -3330,6 +3361,85 @@ function wallFetchUrl(href) {
   return "/api/image?url=" + encodeURIComponent(share);
 }
 
+function wallOverrideOn() {
+  try { return localStorage.getItem(WALL_OVERRIDE_KEY) === "1"; } catch (e) { return false; }
+}
+
+function setWallOverride(on) {
+  try {
+    if (on) localStorage.setItem(WALL_OVERRIDE_KEY, "1");
+    else localStorage.removeItem(WALL_OVERRIDE_KEY);
+  } catch (e) { /* the wall still changes */ }
+}
+
+function readUserSettings() {
+  let raw = null;
+  try { raw = localStorage.getItem(USER_SETTINGS_KEY); } catch (e) { return undefined; }
+  if (raw == null) return undefined;
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object") return null;
+    const title = plainText(data.title || "", TITLE_MAX);
+    const wall = shareableUrl(data.wall || "");
+    if (!title && !wall) return null;
+    return { title, wall };
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeUserSettings(settings) {
+  try {
+    if (!settings) {
+      localStorage.setItem(USER_SETTINGS_KEY, "");
+      return true;
+    }
+    const title = plainText(settings.title || "", TITLE_MAX);
+    const wall = shareableUrl(settings.wall || "");
+    if (!title && !wall) {
+      localStorage.setItem(USER_SETTINGS_KEY, "");
+      return true;
+    }
+    localStorage.setItem(USER_SETTINGS_KEY, JSON.stringify({ title, wall }));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function applyPageTitle(title) {
+  const el = document.getElementById("rack-page-title");
+  if (title) {
+    document.title = title;
+    el.textContent = title;
+    el.hidden = false;
+  } else {
+    document.title = DEFAULT_TITLE;
+    el.textContent = "";
+    el.hidden = true;
+  }
+}
+
+function clearSettingsWall() {
+  wallRequest += 1;
+  settingsWallOn = false;
+  if (wallTexture) {
+    wallTexture.dispose();
+    wallTexture = null;
+  }
+  if (walls[wallIndex]) applyWall(walls[wallIndex]);
+}
+
+function applyUserSettings(settings, options) {
+  const title = settings ? plainText(settings.title || "", TITLE_MAX) : "";
+  const wall = settings ? shareableUrl(settings.wall || "") : "";
+  rackSettings = (title || wall) ? { title, wall } : null;
+  applyPageTitle(title);
+  if (wall && !(options && options.skipWall)) loadSettingsWall(wall);
+  else if (!wall) clearSettingsWall();
+}
+
 function loadSettingsWall(href) {
   const target = wallFetchUrl(href);
   if (!target) return;
@@ -3354,6 +3464,7 @@ function loadSettingsWall(href) {
       return;
     }
     settingsWallOn = true;
+    document.documentElement.style.setProperty("--wall-color", "#825634");
     document.documentElement.style.setProperty("--wall-image", quoted);
     if (wallTexture) wallTexture.dispose();
     wallTexture = texture;
@@ -3420,6 +3531,7 @@ document.getElementById("wall-next").addEventListener("click", () => {
     wallIndex = (wallIndex + 1) % walls.length;
     applyWall(walls[wallIndex]);
     rememberWall();
+    if (!sharedMode) setWallOverride(true);
     showWallName();
     return;
   }
