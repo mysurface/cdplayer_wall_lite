@@ -51,6 +51,11 @@ const plate = document.getElementById("plate");
 const view = document.getElementById("view");
 const plateCtx = plate.getContext("2d");
 
+// Keep this string identical to the stacked @media query in index.html.
+const STACKED_MQ = "(max-width: 599.98px), (max-height: 599.98px), ((max-width: 1199.98px) and (orientation: portrait))";
+const stackedQuery = window.matchMedia(STACKED_MQ);
+const coarseQuery = window.matchMedia("(pointer: coarse)");
+
 // Red Book audio is 1x constant linear velocity, 1.2–1.4 m/s. That is about
 // 500 rpm at the inner program radius (25 mm) and about 200 rpm at 58 mm.
 const CD_LINEAR_M_S = 1.3;
@@ -862,7 +867,7 @@ function bindDrag(el, key, fallback) {
     el.style.top = y + "px";
     el.dataset.place = Math.round(x) + "," + Math.round(y);
   };
-  const record = { el, home: null, place: placeAt };
+  const record = { el, home: null, place: placeAt, restore: null };
   homes.push(record);
   const apply = (x, y, save) => {
     // A fullscreen slide is on the screen but not in the saved spots.
@@ -894,9 +899,12 @@ function bindDrag(el, key, fallback) {
     } catch (e) { /* use the fallback spot */ }
     apply(x, y, false);
   };
+  record.restore = restore;
   restore();
   el.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
+    // On a phone the devices sit in a fixed column. Nothing drags.
+    if (stackedQuery.matches) return;
     raise(el);
     if (event.target.closest && event.target.closest(".hot")) return;
     // The glass belongs to YouTube while a video is up, so a press there
@@ -937,8 +945,12 @@ function bindDrag(el, key, fallback) {
   el.addEventListener("pointercancel", end);
 }
 
-let monitorOn = false;
-try { monitorOn = localStorage.getItem("cdplayer-wall-monitor-power") === "on"; } catch (e) { /* stay off */ }
+let monitorOn = true;
+try {
+  const savedPower = localStorage.getItem("cdplayer-wall-monitor-power");
+  if (savedPower === "off") monitorOn = false;
+  else if (savedPower === "on") monitorOn = true;
+} catch (e) { /* first visit or private mode stays on */ }
 
 function paintScreen() {
   const screen = document.getElementById("screen");
@@ -1005,6 +1017,7 @@ function rebaseHomes() {
 }
 
 function settleLayout() {
+  if (stackedQuery.matches) return;
   const unit = layoutUnit();
   const spots = [];
   for (const record of homes) {
@@ -1047,6 +1060,25 @@ function resize() {
   renderer.setPixelRatio(dpr);
   renderer.setSize(Math.max(1, rect.width), Math.max(1, rect.height), false);
 }
+
+// Leaving the stacked column: the desktop spots were last written while the
+// column was on. Put them back, then settle.
+stackedQuery.addEventListener("change", () => {
+  if (!stackedQuery.matches) {
+    // The shelf size comes first: the devices keep clear of it. Then park every
+    // device far off the wall so none shoves another while they go back.
+    rackScale();
+    for (const record of homes) {
+      record.el.style.left = "-10000px";
+      record.el.style.top = "-10000px";
+    }
+    for (const record of homes) {
+      if (record.restore) record.restore();
+    }
+  }
+  resize();
+});
+coarseQuery.addEventListener("change", () => rackScale());
 
 function mediaTime() {
   if (library === "youtube" && ytPlayer && typeof ytPlayer.getCurrentTime === "function") {
@@ -1774,14 +1806,28 @@ let openSlot = null;
 let closeTimer = 0;
 
 function rackScale() {
+  const root = document.documentElement.style;
+  if (stackedQuery.matches) {
+    // 40 px on a phone, up to 48 px on a wide iPad portrait. Height stays
+    // 3.5 times the spine, as 40 x 140 did. The open case is not used here.
+    const spine = Math.min(48, Math.max(40, 0.058 * window.innerWidth));
+    const caseH = spine * 3.5;
+    root.setProperty("--spine-w", spine.toFixed(2) + "px");
+    root.setProperty("--case-h", caseH.toFixed(2) + "px");
+    root.setProperty("--disc", caseH.toFixed(2) + "px");
+    root.setProperty("--case-w", (caseH * 100 / 140).toFixed(2) + "px");
+    return;
+  }
   const unit = layoutUnit();
   const disc = unit * ((ART.disc.r * 2) / SHEET);
   const mm = disc / 120;
-  const root = document.documentElement.style;
   root.setProperty("--disc", disc.toFixed(2) + "px");
   root.setProperty("--case-h", (125 * mm).toFixed(2) + "px");
   root.setProperty("--case-w", (142 * mm).toFixed(2) + "px");
-  root.setProperty("--spine-w", (10 * mm).toFixed(2) + "px");
+  // Touch in the desktop arrangement: keep the shelf height, but make the
+  // spines at least 32 px so a finger can hit one. A mouse is unchanged.
+  const spine = coarseQuery.matches ? Math.max(32, 10 * mm) : 10 * mm;
+  root.setProperty("--spine-w", spine.toFixed(2) + "px");
   placeOpen();
 }
 
@@ -2153,6 +2199,13 @@ rackGroove.addEventListener("click", (event) => {
   }
   const slot = event.target.closest && event.target.closest(".slot");
   if (!slot) return;
+  if (stackedQuery.matches) {
+    // Phone: a tap plays the disc and brings the player back into view.
+    hideTitle();
+    chooseDisc(slot.dataset.url);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
   if (slot === openSlot) closeCase();
   else openCase(slot);
 });
@@ -2173,6 +2226,31 @@ rackWindow.addEventListener("scroll", () => {
   hideTitle();
   closeAsk();
 });
+window.addEventListener("scroll", () => {
+  if (stackedQuery.matches) hideTitle();
+}, { passive: true });
+
+// Phone link bar: an icon that opens and folds the bar.
+(function bindDockToggle() {
+  const dockEl = document.getElementById("dock");
+  const toggle = document.getElementById("dock-toggle");
+  if (!dockEl || !toggle) return;
+  const setOpen = (open) => {
+    dockEl.classList.toggle("open", open);
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  toggle.addEventListener("click", () => setOpen(!dockEl.classList.contains("open")));
+  document.addEventListener("pointerdown", (event) => {
+    if (dockEl.classList.contains("open") && !dockEl.contains(event.target)) setOpen(false);
+  });
+  document.getElementById("link").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && stackedQuery.matches) {
+      setOpen(false);
+      event.target.blur();
+    }
+  });
+  stackedQuery.addEventListener("change", () => setOpen(false));
+})();
 
 function parseChapters(field) {
   const text = String(field || "").trim();
