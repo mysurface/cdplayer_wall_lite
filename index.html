@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- CD SESSIONS 1.4.0 -->
+<!-- CD SESSIONS 1.5.0 -->
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
@@ -277,6 +277,113 @@
     }
 
     #deck { display: none; }
+
+    /* Hidden devices keep their place and size, so the YouTube frame keeps
+       playing. Descendants are listed because some set their own visibility
+       or pointer events. */
+    .wall-hidden,
+    .wall-hidden * {
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
+
+    .wall-hidden { opacity: 0; }
+
+    #menu-toggle svg {
+      display: block;
+      width: 14px;
+      height: 14px;
+      margin: 0.2rem 0;
+    }
+
+    #menu-panel {
+      position: fixed;
+      right: 0.85rem;
+      bottom: 2.5rem;
+      z-index: 7;
+      box-sizing: border-box;
+      width: 13rem;
+      padding: 0.6rem 0.75rem 0.5rem;
+      border: 1px solid rgba(255, 244, 230, 0.2);
+      border-radius: 4px;
+      background: rgba(18, 12, 8, 0.72);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #f4efe8;
+      font: 400 0.8rem/1.2 Consolas, "Cascadia Mono", "Microsoft JhengHei", monospace;
+    }
+
+    #menu-panel[hidden] { display: none; }
+
+    #menu-title {
+      margin: 0 0 0.4rem;
+      color: rgba(244, 239, 232, 0.6);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+    }
+
+    .menu-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      padding: 0.35rem 0;
+      cursor: pointer;
+    }
+
+    .menu-row input {
+      appearance: none;
+      -webkit-appearance: none;
+      position: relative;
+      flex: none;
+      width: 2rem;
+      height: 1.05rem;
+      margin: 0;
+      border: 1px solid rgba(255, 244, 230, 0.35);
+      border-radius: 1rem;
+      background: rgba(255, 244, 230, 0.1);
+      cursor: pointer;
+    }
+
+    .menu-row input::before {
+      content: "";
+      position: absolute;
+      left: 2px;
+      top: 50%;
+      width: 0.75rem;
+      height: 0.75rem;
+      margin-top: -0.375rem;
+      border-radius: 50%;
+      background: rgba(244, 239, 232, 0.7);
+      transition: transform 0.12s;
+    }
+
+    .menu-row input:checked { background: rgba(215, 160, 80, 0.85); }
+
+    .menu-row input:checked::before {
+      background: #fff8ec;
+      transform: translateX(0.95rem);
+    }
+
+    .menu-row input:focus-visible,
+    #menu-all:focus-visible {
+      outline: 1px solid rgba(244, 239, 232, 0.8);
+      outline-offset: 2px;
+    }
+
+    #menu-all {
+      display: block;
+      margin: 0.4rem 0 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: rgba(244, 239, 232, 0.75);
+      font: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+
+    #menu-all:hover { color: #fff8ec; }
 
     #dock {
       position: fixed;
@@ -1008,6 +1115,10 @@
     #wall-next svg { display: none; }
 
     @media (max-width: 599.98px), (max-height: 599.98px), ((max-width: 1199.98px) and (orientation: portrait)) {
+      /* The show / hide menu is for the desktop layout. Here all is shown. */
+      #dock #menu-toggle,
+      #menu-panel { display: none !important; }
+
       html {
         --col: min(87.15vw, 680px, max(320px, calc((100vh - 56px) * 342.5 / 644)));
         --col: min(87.15vw, 680px, max(320px, calc((100dvh - 56px) * 342.5 / 644)));
@@ -1409,9 +1520,15 @@
     <button id="rack-download" type="button">download</button>
     <button id="rack-share" type="button" hidden>Copy share link</button>
     <button id="rack-upload" type="button">upload</button>
+    <button id="menu-toggle" type="button" aria-label="Show or hide devices" aria-expanded="false" aria-controls="menu-panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
     <input id="rack-file" type="file" accept=".ini,.txt,text/plain" hidden>
     <p id="link-note"></p>
     <button id="dock-toggle" type="button" aria-label="Link, download and upload" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"/><path d="M8 8l4-4 4 4"/><path d="M5 12v7h14v-7"/></svg></button>
+  </div>
+  <div id="menu-panel" role="group" aria-label="Show or hide devices" hidden>
+    <p id="menu-title">Show / hide</p>
+    <div id="menu-list"></div>
+    <button id="menu-all" type="button">Show all</button>
   </div>
   <audio id="deck" preload="none"></audio>
   <script type="importmap">

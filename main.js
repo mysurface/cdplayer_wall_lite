@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT - Copyright (c) 2026 Ong Hean Kuan (mysurface)
-// CD SESSIONS 1.4.0
+// CD SESSIONS 1.5.0
 import * as THREE from "three";
 
 // The plates are tight crops of the original 1408 sheet: player offset
@@ -724,6 +724,49 @@ function restoreFront() {
   raise(document.getElementById(id) || document.getElementById("fit"));
 }
 
+// Show or hide each device on the wall. This list is the one place that knows
+// the devices, so a cassette or record player later is one more entry.
+const VISIBLE_KEY = "cdplayer-wall-visible";
+const MENU_DEVICES = [
+  { id: "rack", label: "Rack", element: document.getElementById("rack") },
+  { id: "fit", label: "Player", element: document.getElementById("fit") },
+  { id: "clock", label: "Clock", element: document.getElementById("clock") },
+  { id: "monitor", label: "Monitor", element: document.getElementById("monitor") },
+];
+
+// Only a device saved as hidden is listed. Anything else is shown.
+function readHiddenDevices() {
+  const hidden = {};
+  try {
+    const saved = JSON.parse(localStorage.getItem(VISIBLE_KEY) || "null");
+    if (saved && typeof saved === "object") {
+      for (const device of MENU_DEVICES) {
+        if (saved[device.id] === false) hidden[device.id] = true;
+      }
+    }
+  } catch (e) { /* a missing or broken value shows everything */ }
+  return hidden;
+}
+
+const hiddenDevices = readHiddenDevices();
+
+function isHiddenOnWall(el) {
+  return !!el && el.classList.contains("wall-hidden");
+}
+
+// A hidden device keeps its place and its size, so the YouTube iframe stays
+// alive and the music goes on. The stacked layout ignores the saved choices.
+function applyHidden() {
+  const stacked = stackedQuery.matches;
+  for (const device of MENU_DEVICES) {
+    const off = !stacked && hiddenDevices[device.id] === true;
+    device.element.classList.toggle("wall-hidden", off);
+    device.element.inert = off;
+  }
+}
+applyHidden();
+stackedQuery.addEventListener("change", applyHidden);
+
 const CASE_GAP = 2;
 
 function caseInk(el) {
@@ -789,6 +832,8 @@ function parkY(el, elemX, elemY, other, gap = CASE_GAP) {
 // The cases and the series card block. Empty shelf to the right of a short row does not.
 function rackBoxes() {
   const boxes = [];
+  // A hidden rack leaves its spot empty, so nothing keeps clear of it.
+  if (isHiddenOnWall(document.getElementById("rack"))) return boxes;
   const card = document.getElementById("rack-card");
   const windowEl = document.getElementById("rack-window");
   const win = windowEl ? windowEl.getBoundingClientRect() : null;
@@ -830,7 +875,7 @@ function shove(el, x, y) {
   for (const id of WALL_DEVICES) {
     if (id === el.id) continue;
     const otherEl = document.getElementById(id);
-    if (otherEl && otherEl.style.left !== "") boxes.push(caseNow(otherEl));
+    if (otherEl && otherEl.style.left !== "" && !isHiddenOnWall(otherEl)) boxes.push(caseNow(otherEl));
   }
   if (!boxes.length) return { x, y };
   const cur = el.getBoundingClientRect();
@@ -901,9 +946,15 @@ function bindDrag(el, key, fallback) {
     apply(x, y, false);
   };
   record.restore = restore;
+  // A device that comes back from hidden steps clear of whatever now sits there.
+  record.settle = () => {
+    const rect = el.getBoundingClientRect();
+    apply(rect.left, rect.top, false);
+  };
   restore();
   el.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
+    if (isHiddenOnWall(el)) return;
     // On a phone the devices sit in a fixed column. Nothing drags.
     if (stackedQuery.matches) return;
     raise(el);
@@ -1034,6 +1085,8 @@ function settleLayout() {
   let maxY = -Infinity;
   let measured = false;
   for (const spot of spots) {
+    // A hidden device does not push the others. It follows the same shift.
+    if (isHiddenOnWall(spot.record.el)) continue;
     const box = deviceBox(spot.record.el, spot.x, spot.y);
     if (!box.ok) continue;
     measured = true;
@@ -2283,6 +2336,107 @@ window.addEventListener("scroll", () => {
       event.target.blur();
     }
   });
+  stackedQuery.addEventListener("change", () => setOpen(false));
+})();
+
+// Show / hide menu, desktop layout only. The button sits beside upload.
+(function bindWallMenu() {
+  const toggle = document.getElementById("menu-toggle");
+  const panel = document.getElementById("menu-panel");
+  const list = document.getElementById("menu-list");
+  const showAll = document.getElementById("menu-all");
+  if (!toggle || !panel || !list || !showAll) return;
+  const rows = [];
+
+  const save = () => {
+    const out = {};
+    for (const device of MENU_DEVICES) out[device.id] = hiddenDevices[device.id] !== true;
+    try { localStorage.setItem(VISIBLE_KEY, JSON.stringify(out)); } catch (e) { /* private mode */ }
+  };
+  const sync = () => {
+    for (const row of rows) row.input.checked = hiddenDevices[row.device.id] !== true;
+  };
+  // After a device comes back, anything that now overlaps it steps aside.
+  const settle = (devices) => {
+    for (const record of homes) {
+      if (!record.settle || isHiddenOnWall(record.el)) continue;
+      if (devices.some((device) => device.element === record.el)) record.settle();
+    }
+  };
+
+  for (const device of MENU_DEVICES) {
+    const label = document.createElement("label");
+    label.className = "menu-row";
+    const name = document.createElement("span");
+    name.textContent = device.label;
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.addEventListener("change", () => {
+      if (input.checked) delete hiddenDevices[device.id];
+      else hiddenDevices[device.id] = true;
+      applyHidden();
+      if (!input.checked && device.id === "rack") {
+        closeCase();
+        closeAsk();
+        hideTitle();
+      }
+      // The rack is not dragged, so a device may sit where it will come back.
+      if (input.checked) {
+        settle(device.id === "rack" ? MENU_DEVICES : [device]);
+        settleLayout();
+      }
+      save();
+    });
+    label.append(name, input);
+    list.append(label);
+    rows.push({ device, input });
+  }
+
+  showAll.addEventListener("click", () => {
+    for (const device of MENU_DEVICES) delete hiddenDevices[device.id];
+    applyHidden();
+    settle(MENU_DEVICES);
+    settleLayout();
+    sync();
+    save();
+  });
+
+  const place = () => {
+    const rect = toggle.getBoundingClientRect();
+    panel.style.right = Math.max(8, window.innerWidth - rect.right) + "px";
+    panel.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + "px";
+  };
+  const setOpen = (open, focusButton) => {
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      sync();
+      place();
+    } else if (focusButton) {
+      toggle.focus();
+    }
+  };
+
+  toggle.addEventListener("click", (event) => {
+    const open = panel.hidden;
+    setOpen(open);
+    // A key press opens it, so move into the panel. A mouse click does not.
+    if (open && event.detail === 0 && rows.length) rows[0].input.focus();
+  });
+  // Capture phase, so a device that stops the event cannot keep the menu open.
+  document.addEventListener("pointerdown", (event) => {
+    if (panel.hidden) return;
+    if (panel.contains(event.target) || toggle.contains(event.target)) return;
+    setOpen(false);
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !panel.hidden) setOpen(false, true);
+  });
+  // A click inside the YouTube frame never reaches this page, but the page
+  // loses focus, so the menu closes then.
+  window.addEventListener("blur", () => setOpen(false));
+  window.addEventListener("resize", () => { if (!panel.hidden) place(); });
   stackedQuery.addEventListener("change", () => setOpen(false));
 })();
 
@@ -3559,6 +3713,7 @@ window.addEventListener("keydown", (event) => {
   if (event.target === linkField || event.target === rackLabel) return;
   if (event.target && event.target.closest && event.target.closest("button")) return;
   if (event.target && event.target.getAttribute && event.target.getAttribute("role") === "slider") return;
+  if (event.target && event.target.closest && event.target.closest("#menu-panel")) return;
   if (event.code === "Space") {
     event.preventDefault();
     document.getElementById("hit-play").click();

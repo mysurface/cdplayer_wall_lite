@@ -1,5 +1,9 @@
 # Releases
 
+## 1.5.0
+
+A new ☰ button beside `upload` opens a Show / hide menu on the desktop layout. It has a switch for the rack, the player, the clock, and the monitor, and a `Show all` link. A hidden device keeps its place, so the others do not move, and it can no longer be grabbed or clicked. Hiding the monitor or the player does not stop the video or the music. The menu closes when you click outside it or press Esc. Your choices are kept in this browser. A phone or portrait tablet has no menu and always shows everything, and the saved choices apply again on the desktop layout. A shared rack link does not change them.
+
 ## 1.4.0
 
 On a phone or a portrait tablet, the monitor, the clock, and the player stack in one centred column, and the rack sits below in shelf rows. Nothing drags in that layout. A tap on a disc plays it and scrolls back up to the player. The link bar folds into one icon and opens when it is tapped. Every control has at least a 44 by 44 touch area, and on a touch screen in the desktop layout the spines are at least 32 px wide. The monitor now starts on, unless you turned it off before. The code is under the MIT License.

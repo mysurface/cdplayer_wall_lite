@@ -26,6 +26,8 @@ The flip clock is the time above the player. The monitor shows the video. The pl
 
 The rack at the lower left holds the discs. The card at its left is the open rack, and a short press switches racks. The lamp on the card shows or hides the official racks, and the card says OFFICIAL or USER. A shared link says SHARED, hides the lamp and `upload`, and `download` writes `cdrack.ini`. Hover or hold that card to add a rack. A rack you made can be renamed or deleted. The link bar along the bottom takes a YouTube link. On a phone, tap the dock icon first to open that bar.
 
+On a desktop, the ☰ button next to `upload` opens a Show / hide menu. Each switch hides or shows the rack, the player, the clock, or the monitor, and `Show all` brings everything back. A hidden device leaves its place empty, and hiding the monitor or the player does not stop the music. Your choices are kept in this browser. A phone or portrait tablet always shows everything, and a shared rack link cannot change these choices.
+
 On a playlist the counter at the right is the current song, such as `1 / 10`. Next and previous change songs on a playlist. On a single video they seek the next or previous chapter when times are saved, and otherwise jump 10 seconds.
 
 ### Add a CD
