@@ -1,5 +1,9 @@
 # Releases
 
+## 1.6.0
+
+The ☰ menu has a new Wall entry. It opens a small box for a link to a public https image. Press Enter and the page first checks that the image really loads, and only then changes the wall. If it cannot load the image it says so and keeps the wall you have. The wall is kept in this browser and comes back when you reload. `download` writes it into the `[@settings]` block of `cdrack-user.ini` as `wall = ...`, and `upload` of that file puts the same wall back. `Default wall` in the same box goes back to the built-in walls. On a shared rack link the rack's own wall is shown first, and a wall you try from the menu lasts for that visit only. A phone or portrait tablet has no menu but still shows your saved wall.
+
 ## 1.5.0
 
 A new ☰ button beside `upload` opens a Show / hide menu on the desktop layout. It has a switch for the rack, the player, the clock, and the monitor, and a `Show all` link. A hidden device keeps its place, so the others do not move, and it can no longer be grabbed or clicked. Hiding the monitor or the player does not stop the video or the music. The menu closes when you click outside it or press Esc. Your choices are kept in this browser. A phone or portrait tablet has no menu and always shows everything, and the saved choices apply again on the desktop layout. A shared rack link does not change them.

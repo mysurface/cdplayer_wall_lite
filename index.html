@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- CD SESSIONS 1.5.0 -->
+<!-- CD SESSIONS 1.6.0 -->
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
@@ -384,6 +384,73 @@
     }
 
     #menu-all:hover { color: #fff8ec; }
+
+    #menu-wall-box {
+      margin-top: 0.55rem;
+      padding-top: 0.2rem;
+      border-top: 1px solid rgba(255, 244, 230, 0.16);
+    }
+
+    #menu-wall {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 0.35rem 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    #menu-wall[aria-expanded="true"] span:last-child { transform: rotate(90deg); }
+
+    #menu-wall:focus-visible,
+    #menu-wall-reset:focus-visible,
+    #menu-wall-url:focus-visible {
+      outline: 1px solid rgba(244, 239, 232, 0.8);
+      outline-offset: 2px;
+    }
+
+    #menu-wall-pane[hidden] { display: none; }
+
+    #menu-wall-url {
+      box-sizing: border-box;
+      width: 100%;
+      margin: 0.15rem 0 0;
+      padding: 0.3rem 0.4rem;
+      border: 1px solid rgba(255, 244, 230, 0.3);
+      border-radius: 3px;
+      background: rgba(255, 244, 230, 0.08);
+      color: #f4efe8;
+      font: inherit;
+      font-size: 0.72rem;
+    }
+
+    #menu-wall-url::placeholder { color: rgba(244, 239, 232, 0.4); }
+
+    #menu-wall-status {
+      min-height: 1em;
+      margin: 0.35rem 0 0;
+      color: rgba(244, 239, 232, 0.75);
+      font-size: 0.72rem;
+      overflow-wrap: anywhere;
+    }
+
+    #menu-wall-reset {
+      display: block;
+      margin: 0.3rem 0 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: rgba(244, 239, 232, 0.75);
+      font: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+
+    #menu-wall-reset:hover { color: #fff8ec; }
 
     #dock {
       position: fixed;
@@ -1529,6 +1596,14 @@
     <p id="menu-title">Show / hide</p>
     <div id="menu-list"></div>
     <button id="menu-all" type="button">Show all</button>
+    <div id="menu-wall-box">
+      <button id="menu-wall" type="button" aria-expanded="false" aria-controls="menu-wall-pane"><span>Wall</span><span aria-hidden="true">&rsaquo;</span></button>
+      <div id="menu-wall-pane" hidden>
+        <input id="menu-wall-url" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https:// image link, then Enter" aria-label="Wall image link">
+        <p id="menu-wall-status" role="status" aria-live="polite"></p>
+        <button id="menu-wall-reset" type="button">Default wall</button>
+      </div>
+    </div>
   </div>
   <audio id="deck" preload="none"></audio>
   <script type="importmap">

@@ -28,6 +28,8 @@ The rack at the lower left holds the discs. The card at its left is the open rac
 
 On a desktop, the ☰ button next to `upload` opens a Show / hide menu. Each switch hides or shows the rack, the player, the clock, or the monitor, and `Show all` brings everything back. A hidden device leaves its place empty, and hiding the monitor or the player does not stop the music. Your choices are kept in this browser. A phone or portrait tablet always shows everything, and a shared rack link cannot change these choices.
 
+The same menu has a Wall entry. Paste a link to a public https image and press Enter. The page checks that the image loads, then uses it as the wall, and it says so if the image cannot be loaded. The wall is kept in this browser, `download` writes it into the `[@settings]` block of `cdrack-user.ini` as `wall = ...`, and `upload` brings it back. `Default wall` goes back to the built-in walls. On a shared rack link, the rack's own wall comes first and a wall you try lasts for that visit only. A phone or portrait tablet has no menu but shows your saved wall.
+
 On a playlist the counter at the right is the current song, such as `1 / 10`. Next and previous change songs on a playlist. On a single video they seek the next or previous chapter when times are saved, and otherwise jump 10 seconds.
 
 ### Add a CD

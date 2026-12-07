@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT - Copyright (c) 2026 Ong Hean Kuan (mysurface)
-// CD SESSIONS 1.5.0
+// CD SESSIONS 1.6.0
 import * as THREE from "three";
 
 // The plates are tight crops of the original 1408 sheet: player offset
@@ -2402,6 +2402,87 @@ window.addEventListener("scroll", () => {
     save();
   });
 
+
+  // Wall: a link to a public https image. It is checked before it is used.
+  const wallButton = document.getElementById("menu-wall");
+  const wallPane = document.getElementById("menu-wall-pane");
+  const wallInput = document.getElementById("menu-wall-url");
+  const wallStatus = document.getElementById("menu-wall-status");
+  const wallReset = document.getElementById("menu-wall-reset");
+  let wallCheck = 0;
+
+  const say = (text) => { if (wallStatus) wallStatus.textContent = text; };
+  function setWallPane(open, focusInput) {
+    if (!wallButton || !wallPane) return;
+    wallPane.hidden = !open;
+    wallButton.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) {
+      wallCheck += 1;
+      say("");
+      return;
+    }
+    const saved = sharedMode ? null : readUserSettings();
+    if (wallInput && !wallInput.value) wallInput.value = saved && saved.wall ? saved.wall : "";
+    if (focusInput && wallInput) wallInput.focus();
+  }
+  async function submitWall() {
+    const share = shareableUrl(wallInput.value);
+    if (!share || !share.startsWith("https://")) {
+      wallCheck += 1;
+      say("Use an https link to an image.");
+      return;
+    }
+    const mine = ++wallCheck;
+    say("Checking...");
+    const changed = await loadSettingsWall(share);
+    if (mine !== wallCheck) return;
+    if (!changed) {
+      say("Couldn't load that image.");
+      return;
+    }
+    wallInput.value = share;
+    if (sharedMode) {
+      // Someone else's rack: try the wall for this visit only.
+      say("Applied for this visit.");
+      return;
+    }
+    const current = readUserSettings();
+    const title = current ? current.title : (rackSettings ? rackSettings.title : "");
+    const saved = writeUserSettings({ title, wall: share });
+    setWallOverride(false);
+    rackSettings = { title, wall: share };
+    say(saved ? "Applied." : "Applied, but this browser could not save it.");
+  }
+  function resetWall() {
+    wallCheck += 1;
+    if (sharedMode) {
+      clearSettingsWall();
+      say("Default wall.");
+      return;
+    }
+    const current = readUserSettings();
+    if (!settingsWallOn && !(current && current.wall)) {
+      say("Already the default wall.");
+      return;
+    }
+    const title = current ? current.title : (rackSettings ? rackSettings.title : "");
+    writeUserSettings(title ? { title, wall: "" } : null);
+    setWallOverride(false);
+    rackSettings = title ? { title, wall: "" } : null;
+    clearSettingsWall();
+    if (wallInput) wallInput.value = "";
+    say("Default wall.");
+  }
+  if (wallButton && wallPane && wallInput && wallReset) {
+    wallButton.addEventListener("click", () => setWallPane(wallPane.hidden, true));
+    wallInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      submitWall();
+    });
+    wallReset.addEventListener("click", resetWall);
+  }
+
   const place = () => {
     const rect = toggle.getBoundingClientRect();
     panel.style.right = Math.max(8, window.innerWidth - rect.right) + "px";
@@ -2410,6 +2491,7 @@ window.addEventListener("scroll", () => {
   const setOpen = (open, focusButton) => {
     panel.hidden = !open;
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) setWallPane(false);
     if (open) {
       sync();
       place();
@@ -3086,6 +3168,16 @@ function uploadRack(file) {
     const doc = parseRackDocument(migrateLegacyChapters(String(reader.result || "")));
     const parsed = doc.sections;
     if (!parsed.length) {
+      // A file with only settings, such as a wall, keeps the racks as they are.
+      const onlyTitle = plainText(doc.settings.title || "", TITLE_MAX);
+      const onlyWall = shareableUrl(doc.settings.wall || "");
+      if (onlyTitle || onlyWall) {
+        writeUserSettings({ title: onlyTitle, wall: onlyWall });
+        if (onlyWall) setWallOverride(false);
+        applyUserSettings({ title: onlyTitle, wall: onlyWall });
+        setNote("Settings loaded.");
+        return;
+      }
       setNote("That rack file could not be read.");
       return;
     }
@@ -3594,36 +3686,80 @@ function applyUserSettings(settings, options) {
   else if (!wall) clearSettingsWall();
 }
 
+const WALL_PROBE_MS = 15000;
+
+// Loads one image as a wall texture. It resolves with the texture, or null
+// when the image does not load, is empty, or takes too long.
+function loadWallTexture(target) {
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = 0;
+    const finish = (texture) => {
+      if (done) {
+        if (texture) texture.dispose();
+        return;
+      }
+      done = true;
+      clearTimeout(timer);
+      resolve(texture);
+    };
+    timer = setTimeout(() => finish(null), WALL_PROBE_MS);
+    const loader = new THREE.TextureLoader();
+    loader.setCrossOrigin("anonymous");
+    loader.load(target, (texture) => {
+      const image = texture.image;
+      if (!image || !image.width || !image.height) {
+        texture.dispose();
+        finish(null);
+        return;
+      }
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+      finish(texture);
+    }, undefined, () => finish(null));
+  });
+}
+
+// Checks that a wall link is an image this page can use. The link itself is
+// tried first. A host without CORS, or a Drive page, fails that way, so the
+// Worker image route is tried next, when it is turned on.
+async function probeWall(href) {
+  const share = shareableUrl(href);
+  if (!share) return null;
+  const direct = await loadWallTexture(share);
+  if (direct) return { texture: direct, target: share };
+  const config = await playerConfig();
+  if (!config.ok || !config.remoteRack) return null;
+  const target = wallFetchUrl(share);
+  const proxied = target ? await loadWallTexture(target) : null;
+  return proxied ? { texture: proxied, target } : null;
+}
+
+function showSettingsWall(found) {
+  const quoted = cssQuotedUrl(found.target);
+  if (!quoted) {
+    found.texture.dispose();
+    return false;
+  }
+  settingsWallOn = true;
+  document.documentElement.style.setProperty("--wall-color", "#825634");
+  document.documentElement.style.setProperty("--wall-image", quoted);
+  if (wallTexture) wallTexture.dispose();
+  wallTexture = found.texture;
+  return true;
+}
+
+// Resolves true when the wall changed. A wall that will not load leaves the
+// wall that is showing in place.
 function loadSettingsWall(href) {
-  const target = wallFetchUrl(href);
-  if (!target) return;
   const token = ++wallRequest;
-  const loader = new THREE.TextureLoader();
-  loader.setCrossOrigin("anonymous");
-  loader.load(target, (texture) => {
+  return probeWall(href).then((found) => {
+    if (!found) return false;
     if (token !== wallRequest) {
-      texture.dispose();
-      return;
+      found.texture.dispose();
+      return false;
     }
-    const image = texture.image;
-    if (!image || !image.width || !image.height) {
-      texture.dispose();
-      return;
-    }
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.needsUpdate = true;
-    const quoted = cssQuotedUrl(target);
-    if (!quoted) {
-      texture.dispose();
-      return;
-    }
-    settingsWallOn = true;
-    document.documentElement.style.setProperty("--wall-color", "#825634");
-    document.documentElement.style.setProperty("--wall-image", quoted);
-    if (wallTexture) wallTexture.dispose();
-    wallTexture = texture;
-  }, undefined, () => {
-    // A wall that will not load leaves the painted wall in place.
+    return showSettingsWall(found);
   });
 }
 
